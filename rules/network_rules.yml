@@ -1,0 +1,40 @@
+- id: IOT-NET-001
+  title: High connection rate
+  description: A device produced an unusual number of flows in a short interval.
+  type: aggregate
+  metric: event_count
+  group_by: src_ip
+  window_seconds: 60
+  operator: greater_than
+  threshold: 18
+  severity: high
+
+- id: IOT-NET-002
+  title: Possible port sweep
+  description: A source contacted many destination ports in a short interval.
+  type: aggregate
+  metric: distinct_dst_port
+  group_by: src_ip
+  window_seconds: 120
+  operator: greater_than
+  threshold: 12
+  severity: high
+
+- id: IOT-NET-003
+  title: Abnormal outbound volume
+  description: A single flow transferred an unusually large number of outbound bytes.
+  type: event
+  metric: bytes_out
+  operator: greater_than
+  threshold: 500000
+  severity: critical
+
+- id: IOT-NET-004
+  title: Insecure remote-management service
+  description: A device communicated over Telnet, which should not appear in the demo baseline.
+  type: event
+  metric: dst_port
+  operator: in
+  values: [23, 2323]
+  severity: medium
+

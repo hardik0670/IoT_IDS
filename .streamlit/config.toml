@@ -1,0 +1,20 @@
+[theme]
+base = "dark"
+primaryColor = "#3b8ef3"
+backgroundColor = "#0b1219"
+secondaryBackgroundColor = "#101922"
+textColor = "#dbe5ef"
+font = "sans serif"
+baseRadius = "none"
+buttonRadius = "none"
+showWidgetBorder = true
+borderColor = "#263442"
+dataframeHeaderBackgroundColor = "#15212c"
+showSidebarBorder = true
+
+[server]
+headless = true
+runOnSave = true
+
+[browser]
+gatherUsageStats = false
