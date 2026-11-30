@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
 import duckdb
@@ -10,19 +12,52 @@ import pandas as pd
 
 from .domain import utc_now
 
+_SESSION_LOCK = RLock()
+
 
 class Database:
     """Small local analytical store for the single-user MVP."""
 
-    def __init__(self, path: str | Path):
+    def __init__(
+        self, path: str | Path, *, connection: duckdb.DuckDBPyConnection | None = None
+    ):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._connection = connection
 
     def connect(self) -> duckdb.DuckDBPyConnection:
         return duckdb.connect(str(self.path))
 
+    @contextmanager
+    def _session(self) -> Iterator[duckdb.DuckDBPyConnection]:
+        if self._connection is not None:
+            yield self._connection
+        else:
+            # Windows can report a file lock when worker threads overlap connection open and close.
+            with _SESSION_LOCK, self.connect() as connection:
+                yield connection
+
+    @contextmanager
+    def transaction(self) -> Iterator[Database]:
+        with self._session() as connection:
+            connection.begin()
+            try:
+                yield Database(self.path, connection=connection)
+            except BaseException:
+                connection.rollback()
+                raise
+            else:
+                connection.commit()
+
     def initialize(self) -> None:
         statements = [
+            """
+            CREATE TABLE IF NOT EXISTS device_feed_offsets (
+                source VARCHAR PRIMARY KEY,
+                stream_id VARCHAR NOT NULL,
+                cursor BIGINT NOT NULL
+            )
+            """,
             """
             CREATE TABLE IF NOT EXISTS assets (
                 asset_id VARCHAR PRIMARY KEY,
@@ -131,12 +166,36 @@ class Database:
                 metrics_json VARCHAR
             )
             """,
+            """
+            CREATE TABLE IF NOT EXISTS botnet_detections (
+                detection_id VARCHAR PRIMARY KEY,
+                detected_at TIMESTAMP,
+                source_file VARCHAR,
+                source_row BIGINT,
+                device_id VARCHAR,
+                device_name VARCHAR,
+                ground_truth_label VARCHAR,
+                predicted_label VARCHAR,
+                predicted_family VARCHAR,
+                botnet_probability DOUBLE,
+                confidence DOUBLE,
+                status VARCHAR,
+                evidence_json VARCHAR
+            )
+            """,
         ]
-        with self.connect() as connection:
+        with self._session() as connection:
             for statement in statements:
                 connection.execute(statement)
 
-    def _upsert_frame(self, table: str, frame: pd.DataFrame, columns: list[str]) -> int:
+    def _upsert_frame(
+        self,
+        table: str,
+        frame: pd.DataFrame,
+        columns: list[str],
+        *,
+        preserve: tuple[str, ...] = (),
+    ) -> int:
         if frame.empty:
             return 0
         prepared = frame.copy()
@@ -144,16 +203,26 @@ class Database:
             if column not in prepared:
                 prepared[column] = None
         prepared = prepared[columns]
-        with self.connect() as connection:
-            connection.register("incoming_frame", prepared)
-            selected = ", ".join(columns)
-            connection.execute(
+        selected = ", ".join(columns)
+        if preserve:
+            updates = ", ".join(f"{col} = excluded.{col}" for col in columns if col not in preserve)
+            conflict = f"ON CONFLICT DO UPDATE SET {updates}" if updates else "ON CONFLICT DO NOTHING"
+            statement = (
+                f"INSERT INTO {table} ({selected}) SELECT {selected} FROM incoming_frame {conflict}"
+            )
+        else:
+            statement = (
                 f"INSERT OR REPLACE INTO {table} ({selected}) SELECT {selected} FROM incoming_frame"
             )
-            connection.unregister("incoming_frame")
+        with self._session() as connection:
+            connection.register("incoming_frame", prepared)
+            try:
+                connection.execute(statement)
+            finally:
+                connection.unregister("incoming_frame")
         return len(prepared)
 
-    def upsert_events(self, events: pd.DataFrame) -> int:
+    def upsert_events(self, events: pd.DataFrame, *, append_only: bool = False) -> int:
         columns = [
             "event_id",
             "timestamp",
@@ -179,7 +248,9 @@ class Database:
             "ground_truth_attack_type",
             "raw_json",
         ]
-        return self._upsert_frame("events", events, columns)
+        return self._upsert_frame(
+            "events", events, columns, preserve=tuple(columns) if append_only else ()
+        )
 
     def upsert_assets_from_events(self, events: pd.DataFrame) -> int:
         if events.empty:
@@ -226,7 +297,7 @@ class Database:
             ],
         )
 
-    def upsert_alerts(self, alerts: pd.DataFrame) -> int:
+    def upsert_alerts(self, alerts: pd.DataFrame, *, preserve_status: bool = False) -> int:
         prepared = alerts.copy()
         if "evidence_json" in prepared:
             prepared["evidence_json"] = prepared["evidence_json"].map(
@@ -250,9 +321,12 @@ class Database:
                 "status",
                 "evidence_json",
             ],
+            preserve=("alert_id", "status") if preserve_status else (),
         )
 
-    def upsert_incidents(self, incidents: pd.DataFrame, links: pd.DataFrame) -> int:
+    def upsert_incidents(
+        self, incidents: pd.DataFrame, links: pd.DataFrame, *, preserve_status: bool = False
+    ) -> int:
         count = self._upsert_frame(
             "incidents",
             incidents,
@@ -270,6 +344,7 @@ class Database:
                 "assignee",
                 "summary",
             ],
+            preserve=("incident_id", "status", "assignee") if preserve_status else (),
         )
         self._upsert_frame("incident_alerts", links, ["incident_id", "alert_id"])
         return count
@@ -282,15 +357,55 @@ class Database:
         prepared["metrics_json"] = json.dumps(prepared["metrics_json"], default=str)
         self._upsert_frame("model_runs", pd.DataFrame([prepared]), list(prepared.keys()))
 
-    def clear_analytics(self) -> None:
-        with self.connect() as connection:
-            connection.execute("DELETE FROM incident_alerts")
-            connection.execute("DELETE FROM actions")
-            connection.execute("DELETE FROM incidents")
-            connection.execute("DELETE FROM alerts")
+    def upsert_botnet_detections(self, detections: pd.DataFrame) -> int:
+        prepared = detections.copy()
+        if "evidence_json" in prepared:
+            prepared["evidence_json"] = prepared["evidence_json"].map(
+                lambda value: value if isinstance(value, str) else json.dumps(value, default=str)
+            )
+        return self._upsert_frame(
+            "botnet_detections",
+            prepared,
+            [
+                "detection_id",
+                "detected_at",
+                "source_file",
+                "source_row",
+                "device_id",
+                "device_name",
+                "ground_truth_label",
+                "predicted_label",
+                "predicted_family",
+                "botnet_probability",
+                "confidence",
+                "status",
+                "evidence_json",
+            ],
+        )
+
+    def clear_analytics(self, *, preserve_device_logs: bool = False) -> None:
+        alert_filter = incident_filter = ""
+        if preserve_device_logs:
+            device_alerts = """
+                SELECT a.alert_id FROM alerts a JOIN events e USING (event_id)
+                WHERE e.collection_mode = 'device_log'
+            """
+            alert_filter = f"WHERE alert_id NOT IN ({device_alerts})"
+            incident_filter = f"""
+                WHERE incident_id NOT IN (
+                    SELECT incident_id FROM incident_alerts WHERE alert_id IN ({device_alerts})
+                )
+            """
+        with self._session() as connection:
+            connection.begin()
+            connection.execute(f"DELETE FROM actions {incident_filter}")
+            connection.execute(f"DELETE FROM incidents {incident_filter}")
+            connection.execute(f"DELETE FROM incident_alerts {alert_filter}")
+            connection.execute(f"DELETE FROM alerts {alert_filter}")
+            connection.commit()
 
     def clear_all(self) -> None:
-        with self.connect() as connection:
+        with self._session() as connection:
             for table in (
                 "incident_alerts",
                 "actions",
@@ -299,23 +414,39 @@ class Database:
                 "events",
                 "assets",
                 "model_runs",
+                "botnet_detections",
+                "device_feed_offsets",
             ):
                 connection.execute(f"DELETE FROM {table}")
 
     def query_df(self, query: str, params: Iterable[Any] | None = None) -> pd.DataFrame:
-        with self.connect() as connection:
+        with self._session() as connection:
             return connection.execute(query, list(params or [])).fetchdf()
 
     def scalar(self, query: str, params: Iterable[Any] | None = None) -> Any:
-        with self.connect() as connection:
+        with self._session() as connection:
             row = connection.execute(query, list(params or [])).fetchone()
         return row[0] if row else None
+
+    def device_feed_offset(self, source: str) -> tuple[str, int]:
+        with self._session() as connection:
+            row = connection.execute(
+                "SELECT stream_id, cursor FROM device_feed_offsets WHERE source = ?", [source]
+            ).fetchone()
+        return (str(row[0]), int(row[1])) if row else ("", 0)
+
+    def save_device_feed_offset(self, source: str, stream_id: str, cursor: int) -> None:
+        with self._session() as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO device_feed_offsets VALUES (?, ?, ?)",
+                [source, stream_id, cursor],
+            )
 
     def update_incident_status(self, incident_id: str, status: str) -> None:
         allowed = {"new", "investigating", "contained", "closed"}
         if status not in allowed:
             raise ValueError(f"Unsupported incident status: {status}")
-        with self.connect() as connection:
+        with self._session() as connection:
             connection.execute(
                 "UPDATE incidents SET status = ?, updated_at = ? WHERE incident_id = ?",
                 [status, utc_now(), incident_id],
@@ -324,8 +455,12 @@ class Database:
 
 def _infer_asset_type(device_id: str) -> str:
     value = str(device_id).lower()
-    if "vending" in value:
+    if "vending" in value or value.startswith("gograb-"):
         return "Vending machine"
+    if value.startswith("coffee-station-"):
+        return "Coffee station"
+    if value.startswith("smart-home-"):
+        return "Smart home hub"
     if "camera" in value:
         return "IP camera"
     if "sensor" in value:
@@ -337,4 +472,5 @@ def _infer_asset_type(device_id: str) -> str:
 
 def _infer_criticality(device_id: str) -> str:
     value = str(device_id).lower()
-    return "high" if "vending" in value or "gateway" in value else "medium"
+    high_criticality = "vending" in value or "gateway" in value or value.startswith("gograb-")
+    return "high" if high_criticality else "medium"

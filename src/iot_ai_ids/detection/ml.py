@@ -184,6 +184,18 @@ def train_model_bundle(
         ),
         "attack_type": attack_type_metrics,
     }
+    probabilities = classifier.predict_proba(x_test_encoded)[:, 1]
+    metrics["threshold_comparison"] = []
+    for threshold in (0.3, 0.5, 0.68, 0.8, 0.9):
+        detected = probabilities >= threshold
+        _, n_fp, n_fn, _ = confusion_matrix(y_test, detected, labels=[0, 1]).ravel()
+        metrics["threshold_comparison"].append({
+            "threshold": threshold,
+            "precision": round(float(precision_score(y_test, detected, zero_division=0)), 4),
+            "recall": round(float(recall_score(y_test, detected, zero_division=0)), 4),
+            "false_positives": int(n_fp),
+            "missed_attacks": int(n_fn),
+        })
     bundle = IDSModelBundle(
         preprocessor=preprocessor,
         classifier=classifier,

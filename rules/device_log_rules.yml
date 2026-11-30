@@ -1,0 +1,26 @@
+- id: IOT-DEV-003
+  title: Unauthorized configuration attempt
+  description: The device rejected a configuration change because it lacked operator authorization.
+  type: event
+  metric: event_type
+  operator: equals
+  value: configuration_change_denied
+  severity: high
+
+- id: IOT-DEV-004
+  title: Coffee heater override denied
+  description: The coffee station reported that its heating safety interlock blocked an override.
+  type: event
+  metric: event_type
+  operator: equals
+  value: heater_override_denied
+  severity: high
+
+- id: IOT-DEV-005
+  title: Guest door unlock denied
+  description: The smart home hub blocked a guest request to unlock the front door.
+  type: event
+  metric: event_type
+  operator: equals
+  value: guest_unlock_denied
+  severity: high

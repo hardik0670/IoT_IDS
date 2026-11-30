@@ -1,0 +1,72 @@
+{
+  "mode": "offline_simulation",
+  "network_packets_sent": 0,
+  "seed": 42,
+  "output_directory": "D:\\Semester Workflow\\SEM 7\\Major Project\\Major\\output\\lab\\20261112T182655699718Z",
+  "pipeline": {
+    "source_path": "D:\\Semester Workflow\\SEM 7\\Major Project\\Major\\output\\lab\\20261112T182655699718Z\\flows.csv",
+    "raw_events": 760,
+    "normalized_events": 760,
+    "rule_alerts": 39,
+    "model_alerts": 378,
+    "total_alerts": 417,
+    "incidents": 21,
+    "assets": 6,
+    "model_trained": true,
+    "elapsed_seconds": 1.725
+  },
+  "scenarios": [
+    {
+      "scenario": "scanning",
+      "title": "Port sweep",
+      "flow_count": 42,
+      "expected_rule": "IOT-NET-002",
+      "observed_rules": [
+        "IOT-NET-001",
+        "IOT-NET-002",
+        "IOT-NET-004"
+      ],
+      "expected_rule_detected": true,
+      "alert_count": 87
+    },
+    {
+      "scenario": "ddos",
+      "title": "Connection burst (synthetic, not a demonstrated DDoS)",
+      "flow_count": 64,
+      "expected_rule": "IOT-NET-001",
+      "observed_rules": [],
+      "expected_rule_detected": false,
+      "alert_count": 121
+    },
+    {
+      "scenario": "data_exfiltration",
+      "title": "Large outbound transfer",
+      "flow_count": 10,
+      "expected_rule": "IOT-NET-003",
+      "observed_rules": [
+        "IOT-NET-003"
+      ],
+      "expected_rule_detected": true,
+      "alert_count": 20
+    },
+    {
+      "scenario": "credential_attack",
+      "title": "Rejected Telnet connections (not proof of failed authentication)",
+      "flow_count": 24,
+      "expected_rule": "IOT-NET-004",
+      "observed_rules": [
+        "IOT-NET-004"
+      ],
+      "expected_rule_detected": true,
+      "alert_count": 72
+    }
+  ],
+  "baseline_flow_count": 620,
+  "baseline_alert_count": 117,
+  "limitations": [
+    "Synthetic fixtures demonstrate integration, not real-world detection accuracy.",
+    "The lab model is trained on a split of this fixture; replay overlaps training data.",
+    "Aggregate rules attach alerts to representative events; alert counts are not recall.",
+    "No live capture, Kali execution, authentication testing, or blocking is performed."
+  ]
+}

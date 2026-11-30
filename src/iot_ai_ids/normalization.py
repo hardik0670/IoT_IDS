@@ -10,23 +10,32 @@ import pandas as pd
 from .domain import stable_id, utc_now
 
 ALIASES: dict[str, tuple[str, ...]] = {
-    "timestamp": ("timestamp", "ts", "datetime", "event_time", "start_time", "time"),
+    "timestamp": ("timestamp", "ts", "datetime", "event_time", "start_time", "stime", "time"),
     "date": ("date", "event_date"),
     "device_id": ("device_id", "device", "host", "hostname", "sensor_id", "asset_id"),
     "src_ip": ("src_ip", "source_ip", "srcip", "ip_src", "src"),
     "src_port": ("src_port", "source_port", "sport", "port_src"),
     "dst_ip": ("dst_ip", "destination_ip", "dest_ip", "dstip", "ip_dst", "dst"),
-    "dst_port": ("dst_port", "destination_port", "dest_port", "dport", "port_dst"),
+    "dst_port": ("dst_port", "destination_port", "dest_port", "dport", "dsport", "port_dst"),
     "protocol": ("protocol", "proto", "network_protocol"),
     "service": ("service", "app_proto", "application", "protocol_name"),
     "event_type": ("event_type", "type_event", "log_type"),
     "duration": ("duration", "dur", "flow_duration"),
-    "packets": ("packets", "packet_count", "pkts", "tot_pkts", "spkts"),
+    "packets": ("packets", "packet_count", "pkts", "tot_pkts"),
+    "src_packets": ("spkts", "src_pkts", "orig_pkts"),
+    "dst_packets": ("dpkts", "dst_pkts", "resp_pkts"),
     "bytes_in": ("bytes_in", "dst_bytes", "dbytes", "rx_bytes", "bytes_received"),
     "bytes_out": ("bytes_out", "src_bytes", "sbytes", "tx_bytes", "bytes_sent", "bytes"),
     "connection_state": ("connection_state", "conn_state", "state", "status", "flag"),
     "label": ("label", "binary_label", "is_attack", "class"),
-    "attack_type": ("attack_type", "attack", "category", "attack_category", "type"),
+    "attack_type": (
+        "attack_type",
+        "attack",
+        "attack_cat",
+        "category",
+        "attack_category",
+        "type",
+    ),
     "raw_record_id": ("raw_record_id", "record_id", "flow_id", "id"),
 }
 
@@ -138,7 +147,7 @@ def normalize_events(
             .fillna("network_flow")
             .astype(str),
             "duration": _numeric(frame, normalized_names, "duration", lower=0),
-            "packets": _numeric(frame, normalized_names, "packets", integer=True, lower=0),
+            "packets": _packet_count(frame, normalized_names),
             "bytes_in": _numeric(frame, normalized_names, "bytes_in", integer=True, lower=0),
             "bytes_out": _numeric(frame, normalized_names, "bytes_out", integer=True, lower=0),
             "connection_state": _series(frame, normalized_names, "connection_state", "unknown")
@@ -191,6 +200,14 @@ def _numeric(
     if lower is not None or upper is not None:
         values = values.clip(lower=lower, upper=upper)
     return values.round().astype("int64") if integer else values.astype(float)
+
+
+def _packet_count(frame: pd.DataFrame, names: dict[str, str]) -> pd.Series:
+    if _candidate_column(names, "packets") is not None:
+        return _numeric(frame, names, "packets", integer=True, lower=0)
+    source = _numeric(frame, names, "src_packets", integer=True, lower=0)
+    destination = _numeric(frame, names, "dst_packets", integer=True, lower=0)
+    return source + destination
 
 
 def _extract_timestamps(frame: pd.DataFrame, names: dict[str, str]) -> pd.Series:

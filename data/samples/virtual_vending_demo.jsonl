@@ -1,0 +1,4 @@
+{"timestamp":"2026-10-06T09:00:00Z","device_id":"virtual-vending-01","event_type":"heartbeat","message":"Virtual vending machine started"}
+{"timestamp":"2026-10-06T09:00:05Z","device_id":"virtual-vending-01","event_type":"catalog_viewed","message":"Customer viewed the vending catalogue","src_ip":"127.0.0.1"}
+{"timestamp":"2026-10-06T09:00:10Z","device_id":"virtual-vending-01","event_type":"configuration_change_denied","message":"Rejected a request to change prices. Operator authorization is required.","src_ip":"127.0.0.1"}
+{"timestamp":"2026-10-06T09:00:15Z","device_id":"virtual-vending-01","event_type":"purchase_denied","message":"Rejected a purchase without verified payment. Nothing was dispensed.","src_ip":"127.0.0.1"}

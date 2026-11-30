@@ -18,6 +18,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from iot_ai_ids.config import get_settings
+from iot_ai_ids.detection.botnet import load_botnet_bundle, scan_botnet_frame
 from iot_ai_ids.pipeline import run_pipeline
 from iot_ai_ids.response import recommend_response, simulate_response
 from iot_ai_ids.sample_data import ensure_sample_dataset
@@ -252,6 +253,7 @@ def system_header() -> None:
     alert_count = int(scalar("SELECT COUNT(*) FROM alerts"))
     incident_count = int(scalar("SELECT COUNT(*) FROM incidents"))
     asset_count = int(scalar("SELECT COUNT(*) FROM assets"))
+    botnet_count = int(scalar("SELECT COUNT(*) FROM botnet_detections"))
     st.markdown(
         '<div class="system-strip">'
         '<div class="system-identity"><span class="system-name">IOT AI IDS</span>'
@@ -262,6 +264,7 @@ def system_header() -> None:
         f'<span><strong>{alert_count:,}</strong> alerts</span>'
         f'<span><strong>{incident_count:,}</strong> incidents</span>'
         f'<span><strong>{asset_count:,}</strong> assets</span>'
+        f'<span><strong>{botnet_count:,}</strong> botnet hits</span>'
         '<span class="live-state">LIVE</span></div></div>',
         unsafe_allow_html=True,
     )
@@ -303,6 +306,7 @@ def sidebar() -> str:
                 "Event Explorer",
                 "Asset Inventory",
                 "Replay Lab",
+                "Botnet Detection",
                 "Detection Health",
                 "Response Log",
             ],
@@ -975,6 +979,138 @@ def replay_page() -> None:
     )
 
 
+def botnet_detection_page() -> None:
+    page_header(
+        "IoT botnet detection",
+        "Dedicated N-BaIoT detection for Mirai and Gafgyt traffic statistics.",
+    )
+    model_path = Path(settings.botnet_model_path)
+    metrics_path = Path(settings.botnet_metrics_path)
+    if not model_path.exists() or not metrics_path.exists():
+        st.warning(
+            "The N-BaIoT model has not been trained. Run `python -m iot_ai_ids.cli "
+            "botnet-train <N-BaIoT-directory>` first."
+        )
+        return
+
+    metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+    binary = metrics.get("binary", {})
+    multiclass = metrics.get("multiclass", {})
+    cards = st.columns(5)
+    cards[0].metric("Botnet recall", f"{binary.get('recall', 0):.1%}")
+    cards[1].metric("Botnet precision", f"{binary.get('precision', 0):.1%}")
+    cards[2].metric("Macro F1", f"{multiclass.get('macro_f1', 0):.1%}")
+    cards[3].metric("Held-out devices", len(metrics.get("test_devices", [])))
+    cards[4].metric("Features", metrics.get("feature_count", 0))
+
+    st.subheader("Scan N-BaIoT feature data")
+    uploaded = st.file_uploader(
+        "Upload an N-BaIoT-compatible CSV",
+        type=["csv"],
+        key="botnet_csv_upload",
+    )
+    controls = st.columns(3)
+    row_limit = int(
+        controls[0].number_input(
+            "Maximum rows", min_value=100, max_value=100000, value=10000, step=100
+        )
+    )
+    threshold = float(
+        controls[1].slider("Botnet threshold", min_value=0.0, max_value=1.0, value=0.5)
+    )
+    store_limit = int(
+        controls[2].number_input(
+            "Maximum stored detections", min_value=100, max_value=10000, value=5000, step=100
+        )
+    )
+    if uploaded and st.button(
+        "Scan uploaded features", type="primary", icon=":material/radar:", width="stretch"
+    ):
+        try:
+            with st.spinner("Running the N-BaIoT botnet detector..."):
+                raw = pd.read_csv(uploaded, nrows=row_limit, low_memory=False)
+                bundle = load_botnet_bundle(model_path)
+                detections, summary = scan_botnet_frame(
+                    bundle,
+                    raw,
+                    source_file=uploaded.name,
+                    threshold=threshold,
+                    store_limit=store_limit,
+                )
+                database.upsert_botnet_detections(detections)
+            st.session_state["last_botnet_scan"] = summary
+            st.success(
+                f"Scanned {summary['rows_scanned']:,} rows and detected "
+                f"{summary['detections']:,} probable botnet records."
+            )
+            st.cache_data.clear()
+        except Exception as exc:  # noqa: BLE001 - UI boundary reports input/model failures.
+            st.error(f"Botnet scan failed: {exc}")
+
+    scan_summary = st.session_state.get("last_botnet_scan")
+    if scan_summary:
+        st.caption(
+            f"Last scan: {scan_summary['source_file']} · {scan_summary['rows_scanned']:,} rows · "
+            f"mean probability {scan_summary['mean_botnet_probability']:.1%}"
+        )
+
+    left, right = st.columns([1.4, 1])
+    with left:
+        st.subheader("Recent botnet detections")
+        detections = query(
+            """
+            SELECT detected_at, source_file, source_row, device_name, predicted_family,
+                   predicted_label, botnet_probability, confidence, ground_truth_label
+            FROM botnet_detections
+            ORDER BY detected_at DESC, botnet_probability DESC
+            LIMIT 500
+            """
+        )
+        if detections.empty:
+            st.info("No N-BaIoT feature files have been scanned yet.")
+        else:
+            st.dataframe(
+                detections,
+                width="stretch",
+                hide_index=True,
+                height=410,
+                column_config={
+                    "detected_at": st.column_config.DatetimeColumn("Detected at"),
+                    "botnet_probability": st.column_config.ProgressColumn(
+                        "Botnet probability", min_value=0, max_value=1, format="%.2f"
+                    ),
+                    "confidence": st.column_config.NumberColumn("Class confidence", format="%.2f"),
+                },
+            )
+    with right:
+        st.subheader("Most important features")
+        importance = pd.DataFrame(metrics.get("top_features", [])).head(12)
+        if not importance.empty:
+            chart = px.bar(
+                importance.sort_values("importance"),
+                x="importance",
+                y="feature",
+                orientation="h",
+                template="plotly_dark",
+            )
+            chart.update_traces(marker_color="#4b9cf4")
+            chart.update_layout(
+                height=410,
+                margin={"l": 10, "r": 10, "t": 10, "b": 10},
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                xaxis_title="Importance",
+                yaxis_title=None,
+                font={"family": "Segoe UI, Arial", "color": "#9aabba", "size": 10},
+            )
+            st.plotly_chart(chart, width="stretch")
+
+    st.caption(
+        "This detector accepts the 115 engineered N-BaIoT features. Raw PCAP, arbitrary logs, "
+        "and ordinary network-flow CSVs require their own feature extraction first."
+    )
+
+
 def detection_health_page() -> None:
     page_header(
         "Detection health",
@@ -1068,6 +1204,7 @@ PAGES = {
     "Event Explorer": events_page,
     "Asset Inventory": assets_page,
     "Replay Lab": replay_page,
+    "Botnet Detection": botnet_detection_page,
     "Detection Health": detection_health_page,
     "Response Log": response_log_page,
 }
