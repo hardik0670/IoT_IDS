@@ -13,7 +13,7 @@ import re
 import sqlite3
 import webbrowser
 from contextlib import ExitStack, closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -33,6 +33,10 @@ PRODUCTS = {
 }
 RECIPES = {"espresso": (60, 9), "americano": (150, 9), "double espresso": (120, 18)}
 AUTOMATIC_DEVICES = ("gograb", "coffee")
+LOGIN_DEMO_IP = "192.0.2.41"
+LOGIN_FAILURE_LIMIT = 3
+LOGIN_FAILURE_WINDOW = timedelta(minutes=1)
+LOGIN_BLOCK_TIME = timedelta(minutes=2)
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -112,6 +116,10 @@ class Journal:
                 CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY, stream_id TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS devices (name TEXT PRIMARY KEY, state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS events (cursor INTEGER PRIMARY KEY, event TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS login_blocks (
+                    device TEXT NOT NULL, src_ip TEXT NOT NULL, expires_at TEXT NOT NULL,
+                    PRIMARY KEY (device, src_ip)
+                );
             """)
             db.execute("INSERT OR IGNORE INTO metadata VALUES (1, ?)", (uuid4().hex,))
             self.stream_id = db.execute("SELECT stream_id FROM metadata WHERE id = 1").fetchone()[0]
@@ -208,6 +216,51 @@ class Journal:
                 "Simulated backend configuration request was denied because it lacked operator authorization.",
                 HTTPStatus.FORBIDDEN, origin="simulator_scenario",
             )
+
+    def replay_login_denial(self, name: str) -> list[dict]:
+        """Evaluate one synthetic operator sign-in in the local journal."""
+        if name not in AUTOMATIC_DEVICES:
+            raise ValueError("The login demo supports GoGrab and Coffee Station.")
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            now = datetime.now(UTC)
+            expires = db.execute(
+                "SELECT expires_at FROM login_blocks WHERE device = ? AND src_ip = ?",
+                (name, LOGIN_DEMO_IP),
+            ).fetchone()
+            if expires and now < datetime.fromisoformat(expires[0]):
+                return [self.record(
+                    db, name, "login_attempt_blocked", "Operator sign-in rejected by the active IP lockout.",
+                    HTTPStatus.FORBIDDEN, LOGIN_DEMO_IP, origin="simulator_scenario",
+                )]
+
+            events = [self.record(
+                db, name, "login_failed", "Simulated operator sign-in rejected due to invalid credentials.",
+                HTTPStatus.UNAUTHORIZED, LOGIN_DEMO_IP, origin="simulator_scenario",
+            )]
+            failures = db.execute(
+                """SELECT COUNT(*) FROM events
+                   WHERE json_extract(event, '$.device_id') = ?
+                     AND json_extract(event, '$.src_ip') = ?
+                     AND json_extract(event, '$.event_type') = 'login_failed'
+                     AND json_extract(event, '$.origin') = 'simulator_scenario'
+                     AND json_extract(event, '$.timestamp') >= ?""",
+                (DEVICES[name], LOGIN_DEMO_IP, (now - LOGIN_FAILURE_WINDOW).isoformat(timespec="microseconds")),
+            ).fetchone()[0]
+            if failures >= LOGIN_FAILURE_LIMIT:
+                db.execute(
+                    """INSERT INTO login_blocks VALUES (?, ?, ?)
+                       ON CONFLICT(device, src_ip) DO UPDATE SET expires_at = excluded.expires_at""",
+                    (name, LOGIN_DEMO_IP, (now + LOGIN_BLOCK_TIME).isoformat()),
+                )
+                events.append(self.record(
+                    db, name, "login_source_blocked",
+                    f"Simulator blocked operator sign-ins from {LOGIN_DEMO_IP} for "
+                    f"{int(LOGIN_BLOCK_TIME.total_seconds())} seconds after {failures} failures within "
+                    f"{int(LOGIN_FAILURE_WINDOW.total_seconds())} seconds.",
+                    HTTPStatus.FORBIDDEN, LOGIN_DEMO_IP, origin="simulator_scenario",
+                ))
+            return events
 
     def control_product(self, request: dict) -> dict:
         operation = request.get("operation")
@@ -499,12 +552,20 @@ def main() -> None:
         "--replay-configuration-denial", action="store_true",
         help="Record a simulated unauthorized GoGrab configuration request in the local journal",
     )
+    commands.add_argument(
+        "--replay-login-denial", choices=AUTOMATIC_DEVICES,
+        help="Replay one synthetic operator sign-in in the local journal",
+    )
     args = parser.parse_args()
-    if args.stage_zero_price_water or args.replay_configuration_denial:
+    if args.stage_zero_price_water or args.replay_configuration_denial or args.replay_login_denial:
         if not args.db.is_file():
             parser.error("Pass the existing journal used by the running console with --db.")
         try:
             journal = Journal(args.db.resolve())
+            if args.replay_login_denial:
+                for event in journal.replay_login_denial(args.replay_login_denial):
+                    print(f"{event['device_id']} | {event['src_ip']} | {event['status']} | {event['message']}")
+                return
             if args.replay_configuration_denial:
                 journal.replay_configuration_denial()
                 print("Simulated configuration denial recorded in the GoGrab journal.")

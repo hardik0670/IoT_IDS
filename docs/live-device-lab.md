@@ -66,6 +66,33 @@ To demonstrate automatic containment, set `IOT_IDS_AUTO_PAUSE=1` in the IDS proc
 
 On Coffee Station and Smart Home Hub, try one normal action and one restricted action. Both appear in the device journal and the IDS Events view. The restricted actions produce denial alerts.
 
+## Demonstrate failed operator sign-ins
+
+Start the updated dashboard and device console. If using **Open IoT Machines**, refresh the launcher export and reopen the console so the updated script is installed. Check for **Device feed connected** in the dashboard.
+
+In a second Kali terminal, go to the installed lab folder. Run the commands for each machine separately so you can show the dashboard after each one.
+
+```bash
+cd "${XDG_DATA_HOME:-$HOME/.local/share}/iot-ids-presentation"
+for attempt in 1 2 3; do
+  python3 scripts/device_lab/server.py --db data/raw/device-simulation.sqlite3 --replay-login-denial gograb
+done
+```
+
+```bash
+for attempt in 1 2 3; do
+  python3 scripts/device_lab/server.py --db data/raw/device-simulation.sqlite3 --replay-login-denial coffee
+done
+```
+
+If you started the device server manually from `scripts/device_lab`, use `python3 server.py` and `--db device-journal.sqlite3`, or pass the custom journal path you used to start it. For `python run.py lab`, use the commands from the project root and replace `python3` with `python` on Windows.
+
+Each replay represents invalid operator credentials for the reserved demo source address `192.0.2.41`. It writes locally to the simulator journal. Three failures within one minute trigger a two-minute block for that machine. Run the command for that machine once more during the block to show `403` and the `login_attempt_blocked` event. The block expires automatically. Normal customer checkout and brewing remain available.
+
+1. In **Events**, set **Source** to **Device logs** and search `192.0.2.41` to show `login_failed`, `login_source_blocked`, and the follow-up `login_attempt_blocked`.
+2. In **Alerts**, find **Repeated failed operator logins** for **GoGrab** and **Coffee Station**. Both rows show the demo source IP. An older alert for the same device may share the same incident window, so use **Alerts** to show each detection by name.
+3. In **Response log**, show `BLOCK_OPERATOR_LOGIN_IP` with mode `enforced`. This entry records the simulator's sign-in block. The general **Block Source IP** response still records a separate simulated firewall action.
+
 ## Incident briefings and mitigation
 
 On Windows, put `GEMINI_API_KEY=your_key_here` in `Major/.env`. The IDS reads the file when you request a suggestion. A server environment variable with the same name takes precedence. [Gemini API key documentation](https://ai.google.dev/gemini-api/docs/api-key)

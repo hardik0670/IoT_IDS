@@ -32,3 +32,12 @@
   metric: received_amount_inr
   operator: differs_from_expected
   severity: high
+
+- id: IOT-DEV-007
+  title: Repeated failed operator logins
+  description: The device reports a temporary source-IP lockout after repeated failed operator sign-ins.
+  type: event
+  metric: event_type
+  operator: equals
+  value: login_source_blocked
+  severity: high

@@ -14,6 +14,7 @@ import duckdb
 
 from .config import Settings
 from .connectors.device_logs import parse_device_records
+from .domain import stable_id
 from .pipeline import ingest_device_events
 from .product_control import PRODUCT_NAMES, audit_product_control, payment_evidence
 from .storage import Database
@@ -115,6 +116,41 @@ class DeviceFeed:
         if isinstance(event, dict):
             audit_product_control(self.database, event)
 
+    def _audit_login_lockout(self, event: dict) -> None:
+        receipt = event.get("record_id")
+        if (
+            event.get("event_type") != "login_source_blocked"
+            or event.get("origin") != "simulator_scenario"
+            or event.get("device_id") not in ("gograb-01", "coffee-station-01")
+            or not isinstance(receipt, str)
+        ):
+            return
+        evidence = self.database.query_df(
+            """
+            SELECT ia.incident_id, e.timestamp, e.src_ip
+            FROM events e JOIN alerts a USING (event_id) JOIN incident_alerts ia USING (alert_id)
+            WHERE e.device_id = ? AND e.source_name = ? AND e.event_type = 'login_source_blocked'
+              AND json_extract_string(e.raw_json, '$.record_id') = ?
+              AND json_extract_string(a.evidence_json, '$.rule_id') = 'IOT-DEV-007'
+            LIMIT 1
+            """,
+            [event["device_id"], self.source_name, receipt],
+        )
+        if evidence.empty:
+            return
+        row = evidence.iloc[0]
+        self.database.insert_action({
+            "action_id": stable_id("action", "simulator_login_lockout", receipt),
+            "incident_id": row.incident_id,
+            "action_type": "BLOCK_OPERATOR_LOGIN_IP",
+            "mode": "enforced",
+            "actor": "Simulator login policy",
+            "reason": "Repeated failed operator sign-ins.",
+            "requested_at": row.timestamp,
+            "executed_at": row.timestamp,
+            "result": f"Operator sign-ins from {row.src_ip} temporarily blocked on {event['device_id']}.",
+        })
+
     def _collect(self) -> str:
         stream, cursor = self.database.device_feed_offset(self.endpoint)
         query = urlencode({"stream": stream, "after": cursor})
@@ -138,6 +174,7 @@ class DeviceFeed:
             )
             for record in records:
                 audit_product_control(self.database, record)
+                self._audit_login_lockout(record)
         self.product_controls = self._read_product_controls(envelope.get("product_controls", {}))
         if stream_id != stream or any(record["event_type"].lower() == "payment_received" for record in records):
             self._reconcile_products = True

@@ -5,6 +5,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -72,6 +73,71 @@ def test_gograb_configuration_replay_is_local_and_alerted(tmp_path: Path) -> Non
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_failed_login_replay_locks_each_device_and_audits_the_live_feed(tmp_path: Path) -> None:
+    journal = Journal(tmp_path / "devices.sqlite3")
+    settings = Settings(project_root=tmp_path / "ids", device_rules_path=RULES)
+    database = Database(settings.database_path)
+    database.initialize()
+    demo_ip = device_lab.LOGIN_DEMO_IP
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(journal, TOKEN)) as server:
+        with device_lab.serving(server):
+            feed = DeviceFeed(settings, f"http://127.0.0.1:{server.server_port}", TOKEN)
+            for _ in range(2):
+                assert [event["status"] for event in journal.replay_login_denial("gograb")] == [401]
+            assert journal.replay_login_denial("coffee")[0]["status"] == 401
+            feed.collect()
+            assert database.scalar("SELECT COUNT(*) FROM alerts") == 0
+
+            replay = subprocess.run(
+                [sys.executable, str(PROJECT / "scripts/device_lab/server.py"),
+                 "--db", str(journal.path), "--replay-login-denial", "gograb"],
+                check=True, capture_output=True, text=True,
+            )
+            assert demo_ip in replay.stdout and "403" in replay.stdout
+            assert Journal(journal.path).replay_login_denial("gograb")[0]["event_type"] == "login_attempt_blocked"
+            assert journal.replay_login_denial("coffee")[0]["status"] == 401
+            assert len(journal.replay_login_denial("coffee")) == 2
+            assert journal.replay_login_denial("coffee")[0]["event_type"] == "login_attempt_blocked"
+            assert journal.act("coffee", "brew", "", "127.0.0.1")[0] == 200
+
+            feed.collect()
+            feed.collect()
+            alerts = database.query_df("SELECT detector_name, severity, src_ip FROM alerts")
+            assert list(alerts.itertuples(index=False, name=None)) == [
+                ("Repeated failed operator logins", "high", demo_ip),
+            ] * 2
+            actions = database.query_df("SELECT action_type, mode FROM actions")
+            assert list(actions.itertuples(index=False, name=None)) == [("BLOCK_OPERATOR_LOGIN_IP", "enforced")] * 2
+            events = database.query_df(
+                "SELECT device_id, event_type FROM events WHERE src_ip = ?", [demo_ip],
+            )
+            for device_id in ("gograb-01", "coffee-station-01"):
+                assert events.loc[events["device_id"] == device_id, "event_type"].tolist().count("login_failed") == 3
+
+
+def test_login_window_and_expiry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    class LabClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(device_lab, "datetime", LabClock)
+    journal = Journal(tmp_path / "devices.sqlite3")
+    journal.replay_login_denial("gograb")
+    now += timedelta(seconds=61)
+    for _ in range(2):
+        assert len(journal.replay_login_denial("gograb")) == 1
+    assert len(journal.replay_login_denial("gograb")) == 2
+    now += timedelta(seconds=119)
+    assert journal.replay_login_denial("gograb")[0]["event_type"] == "login_attempt_blocked"
+    now += timedelta(seconds=1)
+    events = journal.replay_login_denial("gograb")
+    assert [event["event_type"] for event in events] == ["login_failed"]
 
 
 def test_automatic_logs_repeat_until_stopped_and_keep_simulator_origin(

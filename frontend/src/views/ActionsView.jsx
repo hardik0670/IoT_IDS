@@ -71,7 +71,7 @@ export function ActionsView({ actions = [], onSelectIncident }) {
       <div className="view-header">
         <div className="view-title-wrap">
           <h1 className="view-title">Response log</h1>
-          <p className="view-subtitle">Review GoGrab controls and simulated responses.</p>
+          <p className="view-subtitle">Review device controls and simulated responses.</p>
         </div>
 
         <div className="view-header-stats">
@@ -164,7 +164,7 @@ export function ActionsView({ actions = [], onSelectIncident }) {
             <FileText size={28} className="text-muted" />
             <h3>No mitigation actions recorded yet</h3>
             <p>
-              This log shows enforced GoGrab controls and simulated incident responses.
+              This log shows enforced lab controls and simulated incident responses.
             </p>
           </div>
         ) : (
