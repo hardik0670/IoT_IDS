@@ -19,6 +19,7 @@ from .product_control import PAYMENT_RULE_ID, PAUSE_PRODUCT, PRODUCT_NAMES
 from .response import ALLOWED_ACTIONS, recommend_response
 
 MAX_ATTEMPTS = 2
+UNUSUAL_LOGIN_RULE_ID = "IOT-DEV-008"
 RULES = {
     "IOT-NET-001": "High connection rate",
     "IOT-NET-002": "Possible port sweep",
@@ -27,6 +28,7 @@ RULES = {
     "IOT-DEV-003": "Guest price change was denied",
     "IOT-DEV-004": "Coffee heater safety override was denied",
     "IOT-DEV-005": "Guest door unlock was denied",
+    UNUSUAL_LOGIN_RULE_ID: "The simulator blocked an unusual source IP after five failed operator sign-ins",
     PAYMENT_RULE_ID: "A completed vending payment differed from the catalog price",
 }
 ASSET_TYPES = {
@@ -38,10 +40,12 @@ INSTRUCTIONS = (
     "You write incident briefings for the IoT AI IDS teaching project. Its GoGrab simulator logs "
     "the catalog amount and the amount recorded at checkout in INR. Staged simulator payments "
     "do not move real money. A payment log alone does not establish dispensing or who caused a mismatch. "
-    "The only live response in this project is pausing or restoring an affected GoGrab product. "
+    "The device simulator enforces product sales controls and temporary operator sign-in lockouts. "
     "GoGrab has unlimited inventory. Sales pause when an analyst acts, or after two separate "
     "payment mismatches since the last restore on a connected device if automatic_product_pause is true. "
     "Workspace mismatch counts are historical. The six general response actions are simulations. "
+    "For five failed operator sign-ins from an unusual source, recommend keeping the source IP "
+    "blocked on the affected device's operator sign-in and checking whether that source ever signed in successfully. "
     "Use the supplied findings and current control state. A denied control is an attempt, not a "
     "successful change. Avoid hypothetical exploits, hardware faults, gateways, and claims of actions "
     "that are not confirmed. Write briefing as one short sentence explaining the operational impact "
@@ -66,7 +70,9 @@ def suggest_mitigation(
         return _fallback(context, "This incident has no linked findings to analyze.")
 
     actions = {PAUSE_PRODUCT} if can_pause_product else ALLOWED_ACTIONS
-    if not can_pause_product and _payment_finding(context):
+    if _unusual_login_finding(context):
+        actions = {"BLOCK_SOURCE_IP"}
+    elif not can_pause_product and _payment_finding(context):
         actions = {"INVESTIGATE_DEVICE"}
     body = _request_body(context, actions)
     result = generate_gemini_report(
@@ -290,6 +296,10 @@ def _payment_finding(context: dict) -> dict | None:
     return next((finding for finding in context["events"] if finding.get("rule_id") == PAYMENT_RULE_ID), None)
 
 
+def _unusual_login_finding(context: dict) -> bool:
+    return any(finding.get("rule_id") == UNUSUAL_LOGIN_RULE_ID for finding in context["events"])
+
+
 def _payment_verification(context: dict) -> str | None:
     payment = _payment_finding(context)
     if payment and {"expected_amount_inr", "received_amount_inr"} <= payment.keys():
@@ -302,6 +312,8 @@ def _payment_verification(context: dict) -> str | None:
 
 
 def _finding_summary(context: dict) -> str:
+    if _unusual_login_finding(context):
+        return "Five failed operator sign-ins from an unusual source triggered a temporary IP lockout."
     payment = _payment_finding(context)
     if payment is not None:
         product = payment.get("product", "the selected product")
@@ -327,7 +339,13 @@ def _fallback(context: dict, detail: str) -> dict[str, Any]:
     recommendation = recommend_response(context["risk_score"])
     action, explanation = recommendation.action_type, recommendation.reason
     payment = _payment_finding(context)
-    if payment is not None:
+    if _unusual_login_finding(context):
+        action = "BLOCK_SOURCE_IP"
+        explanation = (
+            "Keep the source IP blocked on this machine's operator sign-in. "
+            "Check the device logs for any successful sign-ins from the same source."
+        )
+    elif payment is not None:
         product = payment.get("product", "the affected product")
         action = "INVESTIGATE_DEVICE"
         if context["can_pause_product"]:

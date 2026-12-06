@@ -119,8 +119,8 @@ class DeviceFeed:
     def _audit_login_lockout(self, event: dict) -> None:
         receipt = event.get("record_id")
         if (
-            event.get("event_type") != "login_source_blocked"
-            or event.get("origin") != "simulator_scenario"
+            event.get("event_type") not in ("login_source_blocked", "login_unusual_source_blocked")
+            or event.get("origin") not in ("simulator_scenario", "operator_login")
             or event.get("device_id") not in ("gograb-01", "coffee-station-01")
             or not isinstance(receipt, str)
         ):
@@ -129,9 +129,9 @@ class DeviceFeed:
             """
             SELECT ia.incident_id, e.timestamp, e.src_ip
             FROM events e JOIN alerts a USING (event_id) JOIN incident_alerts ia USING (alert_id)
-            WHERE e.device_id = ? AND e.source_name = ? AND e.event_type = 'login_source_blocked'
+            WHERE e.device_id = ? AND e.source_name = ?
               AND json_extract_string(e.raw_json, '$.record_id') = ?
-              AND json_extract_string(a.evidence_json, '$.rule_id') = 'IOT-DEV-007'
+              AND json_extract_string(a.evidence_json, '$.rule_id') IN ('IOT-DEV-007', 'IOT-DEV-008')
             LIMIT 1
             """,
             [event["device_id"], self.source_name, receipt],

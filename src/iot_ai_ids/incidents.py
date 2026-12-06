@@ -49,13 +49,13 @@ def correlate_incidents(
         first_time = cluster["timestamp"].min()
         last_time = cluster["timestamp"].max()
         asset_id = str(cluster.iloc[0]["asset_id"])
-        src_ip = str(cluster.iloc[0]["src_ip"])
         incident_parts = [asset_id, first_time.floor(f"{window_minutes}min")]
         if device_logs:
             incident_parts.append("device_log")
         incident_id = stable_id("incident", *incident_parts)
         risk = float(cluster["risk_score"].max())
         top = cluster.sort_values(["risk_score", "confidence"], ascending=[False, False]).iloc[0]
+        src_ip = str(top["src_ip"] if device_logs else cluster.iloc[0]["src_ip"])
         severity = severity_from_risk(risk)
         if risk < 40:
             severity = max(

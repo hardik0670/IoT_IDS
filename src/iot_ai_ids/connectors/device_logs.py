@@ -13,7 +13,7 @@ from .base import BaseConnector, ConnectorHealth
 
 DEVICE_LOG_SUFFIXES = {".jsonl", ".ndjson"}
 REQUIRED_FIELDS = ("timestamp", "device_id", "event_type")
-OPTIONAL_FIELDS = ("record_id", "src_ip", "message", "origin")
+OPTIONAL_FIELDS = ("record_id", "src_ip", "dst_ip", "message", "origin")
 PAYMENT_FIELDS = ("expected_amount_inr", "received_amount_inr")
 
 
@@ -83,6 +83,15 @@ def _validate_record(value: object, number: int) -> dict[str, str | int]:
             record["timestamp"],
             record.get("record_id") or json.dumps(record, sort_keys=True),
         )
+        # Earlier lab servers used the ordinary lockout event for the unusual demo source.
+        if (
+            record["event_type"] == "login_source_blocked"
+            and record.get("origin") == "operator_login"
+            and record.get("src_ip") == "127.0.0.41"
+            and record["device_id"] in ("gograb-01", "coffee-station-01")
+        ):
+            record["reported_event_type"] = record["event_type"]
+            record["event_type"] = "login_unusual_source_blocked"
         if record["event_type"] == "payment_received":
             product = value.get("product")
             if isinstance(product, str) and product.strip():

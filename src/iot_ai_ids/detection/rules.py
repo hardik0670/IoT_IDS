@@ -142,6 +142,7 @@ class RuleEngine:
         else:
             confidence = SEVERITY_SCORES.get(rule["severity"], 0.5)
         window_key = evidence.get("window_start", "event")
+        risk_score = rule.get("risk_score", SEVERITY_SCORES.get(rule["severity"], 0.5) * 25)
         return {
             "alert_id": stable_id("alert", rule["id"], row.event_id, window_key),
             "event_id": row.event_id,
@@ -152,7 +153,7 @@ class RuleEngine:
             "detector_name": rule["title"],
             "severity": rule["severity"],
             "confidence": round(confidence, 4),
-            "risk_score": round(SEVERITY_SCORES.get(rule["severity"], 0.5) * 25, 2),
+            "risk_score": round(risk_score, 2),
             "explanation": explanation or f"{rule['description']} Observed {observed} for {rule['metric']}.",
             "status": "new",
             "evidence_json": evidence,

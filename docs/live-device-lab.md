@@ -93,6 +93,25 @@ Each replay represents invalid operator credentials for the reserved demo source
 2. In **Alerts**, find **Repeated failed operator logins** for **GoGrab** and **Coffee Station**. Both rows show the demo source IP. An older alert for the same device may share the same incident window, so use **Alerts** to show each detection by name.
 3. In **Response log**, show `BLOCK_OPERATOR_LOGIN_IP` with mode `enforced`. This entry records the simulator's sign-in block. The general **Block Source IP** response still records a separate simulated firewall action.
 
+## Sign in to GoGrab and Coffee Station from Kali
+
+Start the updated `server.py` with `--operator-logins` to enable the two loopback addresses. This example uses the same device journal and authenticated feed as the console. Replace `KALI_LAB_IP` with the Kali adapter address used by the Windows dashboard, or omit `--feed-bind KALI_LAB_IP` if the dashboard runs on the same machine.
+
+```bash
+python3 server.py --db device-journal.sqlite3 --feed-bind KALI_LAB_IP --operator-logins
+```
+
+Set a demo username and password for each machine at the prompts. Accounts stay in memory for the life of this process. Neither usernames nor passwords are written to the device log. The dashboard uses a separate feed token. Both computers can read the same token from a private shared file. Pass its Kali path to `--feed-token-file` and set `IOT_DEVICE_FEED_TOKEN` from the same file on Windows.
+
+| Machine | Loopback address | Command in a second terminal on the same Kali VM |
+| --- | --- | --- |
+| GoGrab | `127.0.0.2:8771` | `python3 server.py --operator-login 127.0.0.2` |
+| Coffee Station | `127.0.0.3:8771` | `python3 server.py --operator-login 127.0.0.3` |
+
+Run the command with the correct credentials to show a successful operator sign-in. For the failed-sign-in demo, add `--unusual-source` to the command. This uses `127.0.0.41` as the local client source instead of the expected `127.0.0.1`. The terminal prompts again after each rejection, so enter the command once and type five incorrect credential pairs at the prompts. The fifth consecutive failure triggers a two-minute sign-in lockout and ends the prompt. Signing in successfully before the threshold resets the count. The two machines count failures independently.
+
+Check **Device feed connected** in the dashboard. Under **Events → Device logs**, search the destination IP to see accepted, rejected, and blocked sign-ins. The address pair shows the client IP and the machine's loopback IP. Under **Incidents**, find the critical **Five failed operator logins from an unusual IP** incident. Open **Response → Suggest mitigation** to recommend blocking the recorded source IP. Gemini supplies the explanation when available, and the rule-based fallback recommends the same action. The terminal client checks credentials in the simulator and grants no OS shell.
+
 ## Incident briefings and mitigation
 
 On Windows, put `GEMINI_API_KEY=your_key_here` in `Major/.env`. The IDS reads the file when you request a suggestion. A server environment variable with the same name takes precedence. [Gemini API key documentation](https://ai.google.dev/gemini-api/docs/api-key)

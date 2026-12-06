@@ -265,6 +265,7 @@ export function EventsView({ events = [], source, onChangeSource }) {
                         {ev.origin === 'simulator_auto' && <span> · Automatic simulator log</span>}
                         {ev.origin === 'simulator_scenario' && <span> · Simulator scenario</span>}
                         {ev.origin === 'device_control' && <span> · Device control</span>}
+                        {ev.origin === 'operator_login' && <span className="font-mono"> · {ev.src_ip} → {ev.dst_ip}</span>}
                         {ev.message && <span> {ev.message}</span>}
                       </td>
                     ) : (

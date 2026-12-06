@@ -6,8 +6,10 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from socket import socket
 from threading import Thread
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -138,6 +140,130 @@ def test_login_window_and_expiry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     now += timedelta(seconds=1)
     events = journal.replay_login_denial("gograb")
     assert [event["event_type"] for event in events] == ["login_failed"]
+
+
+def test_operator_aliases_authenticate_and_alert_after_five_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gograb, coffee = device_lab.OPERATOR_IPS.values()
+    with socket() as reservation:
+        reservation.bind((gograb, 0))
+        port = reservation.getsockname()[1]
+    monkeypatch.setattr(device_lab, "OPERATOR_PORT", port)
+    journal = Journal(tmp_path / "operator-demo.sqlite3")
+    settings = Settings(project_root=tmp_path / "ids", device_rules_path=RULES)
+    database = Database(settings.database_path)
+    database.initialize()
+    gograb_password = "vending test password"
+    coffee_password = "coffee test password"
+    credentials = {
+        "gograb": device_lab.OperatorCredentials.create("vending-user", gograb_password),
+        "coffee": device_lab.OperatorCredentials.create("coffee-user", coffee_password),
+    }
+
+    def sign_in(address: str, username: str, password: str, *, port: int = port) -> int:
+        with closing(HTTPConnection(address, port, timeout=3)) as connection:
+            body = json.dumps({"username": username, "password": password})
+            connection.request("POST", device_lab.OPERATOR_LOGIN_PATH, body, {"Content-Type": "application/json"})
+            with connection.getresponse() as response:
+                response.read()
+                return response.status
+
+    with device_lab.device_listeners(
+        "127.0.0.1", 0, journal, TOKEN, operator_credentials=credentials,
+    ) as server, device_lab.serving(server):
+        feed = DeviceFeed(settings, f"http://127.0.0.1:{server.server_port}", TOKEN)
+        assert sign_in("127.0.0.1", "coffee-user", coffee_password, port=server.server_port) == 404
+        monkeypatch.setattr("builtins.input", lambda _: "vending-user")
+        monkeypatch.setattr(device_lab, "getpass", lambda _: gograb_password)
+        assert device_lab.sign_in_from_terminal(gograb) is True
+        assert sign_in(coffee, "vending-user", gograb_password) == 401
+
+        for _ in range(4):
+            assert sign_in(gograb, "vending-user", "incorrect") == 401
+        feed.collect()
+        assert database.scalar("SELECT COUNT(*) FROM alerts") == 0
+        assert sign_in(gograb, "unknown-user", gograb_password) == 403
+        assert sign_in(gograb, "vending-user", gograb_password) == 403
+        assert sign_in(coffee, "coffee-user", coffee_password) == 200
+
+        for _ in range(4):
+            assert sign_in(coffee, "coffee-user", "incorrect") == 401
+        feed.collect()
+        assert database.scalar("SELECT COUNT(*) FROM alerts") == 1
+        assert sign_in(coffee, "coffee-user", "incorrect") == 403
+        feed.collect()
+
+    alerts = database.query_df(
+        "SELECT e.device_id, e.dst_ip, a.src_ip FROM alerts a JOIN events e USING (event_id)",
+    )
+    assert set(alerts.itertuples(index=False, name=None)) == {
+        ("gograb-01", gograb, "127.0.0.1"), ("coffee-station-01", coffee, "127.0.0.1"),
+    }
+    assert database.scalar("SELECT COUNT(*) FROM actions WHERE mode = 'enforced'") == 2
+    recorded = json.dumps(journal.snapshot()["logs"])
+    assert all(secret not in recorded for secret in ("vending-user", "coffee-user", gograb_password, coffee_password))
+
+
+def test_one_terminal_command_reprompts_and_detects_unusual_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_address = device_lab.OPERATOR_IPS["gograb"]
+    with socket() as reservation:
+        reservation.bind((first_address, 0))
+        monkeypatch.setattr(device_lab, "OPERATOR_PORT", reservation.getsockname()[1])
+    journal = Journal(tmp_path / "operator-demo.sqlite3")
+    settings = Settings(project_root=tmp_path / "ids", device_rules_path=RULES)
+    database = Database(settings.database_path)
+    database.initialize()
+    credentials = {name: device_lab.OperatorCredentials.create("demo", "correct") for name in device_lab.OPERATOR_IPS}
+    unusual_ip = device_lab.OPERATOR_UNUSUAL_IP
+
+    with device_lab.device_listeners(
+        "127.0.0.1", 0, journal, TOKEN, operator_credentials=credentials,
+    ) as server, device_lab.serving(server):
+        feed = DeviceFeed(settings, f"http://127.0.0.1:{server.server_port}", TOKEN)
+        monkeypatch.setattr("builtins.input", lambda _: "demo")
+        retry = iter(("incorrect", "correct"))
+        monkeypatch.setattr(device_lab, "getpass", lambda _: next(retry))
+        assert device_lab.sign_in_from_terminal(first_address) is True
+        feed.collect()
+        assert database.scalar("SELECT count(*) FROM events WHERE event_type = 'login_succeeded'") == 1
+        assert database.scalar("SELECT count(*) FROM events WHERE event_type = 'login_failed'") == 1
+        assert database.scalar("SELECT count(*) FROM alerts") == 0
+
+        for expected, address in enumerate(device_lab.OPERATOR_IPS.values()):
+            def enter_password(_):
+                feed.collect()
+                assert database.scalar("SELECT count(*) FROM alerts WHERE severity = 'critical'") == expected
+                return next(entries)
+
+            entries = iter(("", "wrong", "wrong", "wrong", "wrong"))
+            monkeypatch.setattr(device_lab, "getpass", enter_password)
+            assert device_lab.sign_in_from_terminal(address, unusual_ip) is False
+            feed.collect()
+
+    # The fifth attempt per device produces one incident and one audited lockout.
+    assert database.scalar("SELECT count(*) FROM events WHERE event_type = 'login_failed' AND src_ip = ?", [unusual_ip]) == 10
+    assert database.scalar("SELECT count(*) FROM alerts WHERE severity = 'critical' AND src_ip = ?", [unusual_ip]) == 2
+    assert database.scalar("SELECT count(*) FROM incidents WHERE severity = 'critical' AND primary_src_ip = ?", [unusual_ip]) == 2
+    assert database.scalar("SELECT count(*) FROM actions WHERE mode = 'enforced'") == 2
+
+
+def test_legacy_unusual_login_event_still_creates_critical_incident(tmp_path: Path) -> None:
+    journal = Journal(tmp_path / "devices.sqlite3")
+    settings = Settings(project_root=tmp_path / "ids", device_rules_path=RULES)
+    database = Database(settings.database_path)
+    database.initialize()
+    with closing(journal.connect()) as connection, connection:
+        journal.record(
+            connection, "gograb", "login_source_blocked", "Operator lockout after five consecutive failures.",
+            device_lab.HTTPStatus.FORBIDDEN, device_lab.OPERATOR_UNUSUAL_IP, origin="operator_login",
+        )
+    with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(journal, TOKEN)) as server, device_lab.serving(server):
+        DeviceFeed(settings, f"http://127.0.0.1:{server.server_port}", TOKEN).collect()
+    assert database.scalar("SELECT severity FROM incidents") == "critical"
+    assert database.scalar("SELECT COUNT(*) FROM actions WHERE mode = 'enforced'") == 1
 
 
 def test_automatic_logs_repeat_until_stopped_and_keep_simulator_origin(

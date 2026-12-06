@@ -41,3 +41,13 @@
   operator: equals
   value: login_source_blocked
   severity: high
+
+- id: IOT-DEV-008
+  title: Five failed operator logins from an unusual IP
+  description: The simulator temporarily blocked an unusual source after five consecutive failed operator sign-ins.
+  type: event
+  metric: event_type
+  operator: equals
+  value: login_unusual_source_blocked
+  severity: critical
+  risk_score: 90

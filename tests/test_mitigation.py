@@ -102,6 +102,26 @@ def test_missing_key_uses_rules(tmp_path):
     assert "Major/.env" in suggestion["detail"]
 
 
+def test_critical_unusual_login_recommends_blocking_source(tmp_path, monkeypatch):
+    incident = {**INCIDENT, "severity": "critical", "risk_score": 90, "primary_src_ip": "127.0.0.41"}
+    alerts = [{**ALERTS[0], "rule_id": "IOT-DEV-008", "severity": "critical"}]
+    fallback = mitigation.suggest_mitigation(tmp_path, incident, alerts)
+    assert (fallback["source"], fallback["action_type"]) == ("rules", "BLOCK_SOURCE_IP")
+
+    def request(key, model, body):
+        payload = json.loads(body)
+        schema = payload["generationConfig"]["responseJsonSchema"]
+        assert schema["properties"]["action"]["enum"] == ["BLOCK_SOURCE_IP"]
+        assert b"127.0.0.41" not in body
+        return {"action": "BLOCK_SOURCE_IP", "explanation": "Keep the source IP blocked.",
+                "briefing": "The operator sign-in is temporarily locked for the unusual source."}
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test_key")
+    monkeypatch.setattr(mitigation, "_request", request)
+    suggestion = mitigation.suggest_mitigation(tmp_path, incident, alerts)
+    assert (suggestion["source"], suggestion["action_type"]) == ("gemini", "BLOCK_SOURCE_IP")
+
+
 def test_gemini_can_recommend_pausing_sales_for_a_verified_payment_mismatch(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test_key")
     alerts = [{**ALERTS[0], "rule_id": "IOT-DEV-006", "product": "Water Bottle",

@@ -11,10 +11,15 @@ import os
 import random
 import re
 import sqlite3
+import sys
 import webbrowser
 from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from getpass import getpass
+from hashlib import scrypt
 from http import HTTPStatus
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
@@ -37,6 +42,13 @@ LOGIN_DEMO_IP = "192.0.2.41"
 LOGIN_FAILURE_LIMIT = 3
 LOGIN_FAILURE_WINDOW = timedelta(minutes=1)
 LOGIN_BLOCK_TIME = timedelta(minutes=2)
+OPERATOR_IPS = {"gograb": "127.0.0.2", "coffee": "127.0.0.3"}
+OPERATOR_EXPECTED_IP = "127.0.0.1"
+OPERATOR_UNUSUAL_IP = "127.0.0.41"
+OPERATOR_PORT = 8771
+OPERATOR_FAILURE_LIMIT = 5
+OPERATOR_FIELD_LIMIT = 256
+OPERATOR_LOGIN_PATH = "/operator/login"
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -103,6 +115,26 @@ def home_action(state: dict, action: str, value: str) -> tuple[HTTPStatus, str, 
 
 
 ACTIONS = {"gograb": vending_action, "coffee": coffee_action, "home": home_action}
+
+
+@dataclass(frozen=True, repr=False)
+class OperatorCredentials:
+    username: bytes
+    salt: bytes
+    verifier: bytes
+
+    @staticmethod
+    def derive(password: str, salt: bytes) -> bytes:
+        return scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
+
+    @classmethod
+    def create(cls, username: str, password: str) -> OperatorCredentials:
+        salt = os.urandom(16)
+        return cls(username.encode(), salt, cls.derive(password, salt))
+
+    def matches(self, username: str, password: str) -> bool:
+        password_matches = hmac.compare_digest(self.verifier, self.derive(password, self.salt))
+        return hmac.compare_digest(self.username, username.encode()) and password_matches
 
 
 class Journal:
@@ -219,46 +251,70 @@ class Journal:
 
     def replay_login_denial(self, name: str) -> list[dict]:
         """Evaluate one synthetic operator sign-in in the local journal."""
-        if name not in AUTOMATIC_DEVICES:
+        if name not in OPERATOR_IPS:
             raise ValueError("The login demo supports GoGrab and Coffee Station.")
+        return self.operator_sign_in(name, LOGIN_DEMO_IP, accepted=False)
+
+    def operator_sign_in(
+        self, name: str, src_ip: str, *, accepted: bool, dst_ip: str | None = None,
+    ) -> list[dict]:
+        live = dst_ip is not None
+        origin = "operator_login" if live else "simulator_scenario"
+        limit = OPERATOR_FAILURE_LIMIT if live else LOGIN_FAILURE_LIMIT
+        details = {"dst_ip": dst_ip} if live else None
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             now = datetime.now(UTC)
             expires = db.execute(
                 "SELECT expires_at FROM login_blocks WHERE device = ? AND src_ip = ?",
-                (name, LOGIN_DEMO_IP),
+                (name, src_ip),
             ).fetchone()
             if expires and now < datetime.fromisoformat(expires[0]):
                 return [self.record(
                     db, name, "login_attempt_blocked", "Operator sign-in rejected by the active IP lockout.",
-                    HTTPStatus.FORBIDDEN, LOGIN_DEMO_IP, origin="simulator_scenario",
+                    HTTPStatus.FORBIDDEN, src_ip, origin=origin, details=details,
+                )]
+            if accepted:
+                return [self.record(
+                    db, name, "login_succeeded", "Operator sign-in accepted.",
+                    HTTPStatus.OK, src_ip, origin=origin, details=details,
                 )]
 
+            subject = "Operator" if live else "Simulated operator"
             events = [self.record(
-                db, name, "login_failed", "Simulated operator sign-in rejected due to invalid credentials.",
-                HTTPStatus.UNAUTHORIZED, LOGIN_DEMO_IP, origin="simulator_scenario",
+                db, name, "login_failed", f"{subject} sign-in rejected due to invalid credentials.",
+                HTTPStatus.UNAUTHORIZED, src_ip, origin=origin, details=details,
             )]
-            failures = db.execute(
-                """SELECT COUNT(*) FROM events
+            # Manual sign-ins count consecutive failures until a success or a lockout resets the count.
+            since = "" if live else (now - LOGIN_FAILURE_WINDOW).isoformat(timespec="microseconds")
+            recent = db.execute(
+                """SELECT json_extract(event, '$.event_type') FROM events
                    WHERE json_extract(event, '$.device_id') = ?
                      AND json_extract(event, '$.src_ip') = ?
-                     AND json_extract(event, '$.event_type') = 'login_failed'
-                     AND json_extract(event, '$.origin') = 'simulator_scenario'
-                     AND json_extract(event, '$.timestamp') >= ?""",
-                (DEVICES[name], LOGIN_DEMO_IP, (now - LOGIN_FAILURE_WINDOW).isoformat(timespec="microseconds")),
-            ).fetchone()[0]
-            if failures >= LOGIN_FAILURE_LIMIT:
+                     AND json_extract(event, '$.origin') = ?
+                     AND json_extract(event, '$.timestamp') >= ?
+                     AND json_extract(event, '$.event_type') IN (
+                         'login_failed', 'login_succeeded', 'login_source_blocked', 'login_unusual_source_blocked'
+                     )
+                   ORDER BY cursor DESC LIMIT ?""",
+                (DEVICES[name], src_ip, origin, since, limit),
+            ).fetchall()
+            if recent == [("login_failed",)] * limit:
+                unusual = live and src_ip != OPERATOR_EXPECTED_IP
                 db.execute(
                     """INSERT INTO login_blocks VALUES (?, ?, ?)
                        ON CONFLICT(device, src_ip) DO UPDATE SET expires_at = excluded.expires_at""",
-                    (name, LOGIN_DEMO_IP, (now + LOGIN_BLOCK_TIME).isoformat()),
+                    (name, src_ip, (now + LOGIN_BLOCK_TIME).isoformat()),
+                )
+                condition = (
+                    f"{limit} consecutive failures" if live
+                    else f"{limit} failures within {int(LOGIN_FAILURE_WINDOW.total_seconds())} seconds"
                 )
                 events.append(self.record(
-                    db, name, "login_source_blocked",
-                    f"Simulator blocked operator sign-ins from {LOGIN_DEMO_IP} for "
-                    f"{int(LOGIN_BLOCK_TIME.total_seconds())} seconds after {failures} failures within "
-                    f"{int(LOGIN_FAILURE_WINDOW.total_seconds())} seconds.",
-                    HTTPStatus.FORBIDDEN, LOGIN_DEMO_IP, origin="simulator_scenario",
+                    db, name, "login_unusual_source_blocked" if unusual else "login_source_blocked",
+                    f"Simulator blocked operator sign-ins from {src_ip} for "
+                    f"{int(LOGIN_BLOCK_TIME.total_seconds())} seconds after {condition}.",
+                    HTTPStatus.FORBIDDEN, src_ip, origin=origin, details=details,
                 ))
             return events
 
@@ -394,7 +450,18 @@ def automatic_log_options(name: str, state: dict) -> list[tuple[str, str]]:
     return options
 
 
-def make_handler(journal: Journal, token: str, *, feed_only: bool = False):
+def operator_fields_valid(username: object, password: object, *, allow_empty: bool = False) -> bool:
+    minimum = 0 if allow_empty else 1
+    return all(
+        isinstance(value, str) and minimum <= len(value) <= OPERATOR_FIELD_LIMIT
+        for value in (username, password)
+    )
+
+
+def make_handler(
+    journal: Journal, token: str, *, feed_only: bool = False,
+    operator: tuple[str, OperatorCredentials] | None = None,
+):
     class Handler(BaseHTTPRequestHandler):
         def authorized(self) -> bool:
             provided = self.headers.get("Authorization", "")
@@ -417,7 +484,7 @@ def make_handler(journal: Journal, token: str, *, feed_only: bool = False):
 
         def do_GET(self):
             url = urlsplit(self.path)
-            if feed_only and url.path != "/api/feed":
+            if operator is not None or (feed_only and url.path != "/api/feed"):
                 self.respond(HTTPStatus.NOT_FOUND, {"error": "Unknown route."})
                 return
             if url.path in STATIC:
@@ -442,8 +509,9 @@ def make_handler(journal: Journal, token: str, *, feed_only: bool = False):
                 self.respond(HTTPStatus.NOT_FOUND, {"error": "Unknown route."})
 
         def do_POST(self):
-            control = self.path == "/api/product-controls"
-            if not control and (feed_only or self.path != "/api/action"):
+            control = operator is None and self.path == "/api/product-controls"
+            action_path = OPERATOR_LOGIN_PATH if operator else "/api/action"
+            if not control and (feed_only or self.path != action_path):
                 self.respond(HTTPStatus.NOT_FOUND, {"error": "Unknown route."})
                 return
             if control and not self.authorized():
@@ -454,12 +522,24 @@ def make_handler(journal: Journal, token: str, *, feed_only: bool = False):
                 return
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 1024:
+                if not 0 < size <= (4096 if operator else 1024):
                     raise ValueError("Invalid action size.")
                 self.connection.settimeout(5)
                 data = json.loads(self.rfile.read(size))
                 if not isinstance(data, dict):
                     raise TypeError("Expected an action object.")
+                if operator is not None:
+                    name, credentials = operator
+                    username, password = data.get("username"), data.get("password")
+                    if not operator_fields_valid(username, password, allow_empty=True):
+                        raise ValueError("Invalid operator credential fields.")
+                    events = journal.operator_sign_in(
+                        name, self.client_address[0], dst_ip=OPERATOR_IPS[name],
+                        accepted=credentials.matches(username, password),
+                    )
+                    result = events[-1]
+                    self.respond(result["status"], {"message": result["message"]})
+                    return
                 if control:
                     self.respond(HTTPStatus.OK, journal.control_product(data))
                     return
@@ -473,7 +553,8 @@ def make_handler(journal: Journal, token: str, *, feed_only: bool = False):
                 else:
                     status, result = journal.act(device, action, value, self.client_address[0])
             except (TypeError, ValueError, TimeoutError) as error:
-                self.respond(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+                message = "Invalid operator sign-in request." if operator else str(error)
+                self.respond(HTTPStatus.BAD_REQUEST, {"error": message})
                 return
             self.respond(status, result)
 
@@ -521,6 +602,7 @@ def serving(server: ThreadingHTTPServer):
 @contextmanager
 def device_listeners(
     host: str, port: int, journal: Journal, token: str, *, feed_bind: str | None = None,
+    operator_credentials: dict[str, OperatorCredentials] | None = None,
 ):
     with ExitStack() as stack:
         server = stack.enter_context(DeviceServer((host, port), journal, token))
@@ -533,7 +615,44 @@ def device_listeners(
                 print(f"Windows feed unavailable on {feed_bind}: {error}", flush=True)
             else:
                 stack.enter_context(serving(forwarded))
+        for name, credentials in (operator_credentials or {}).items():
+            operator_server = stack.enter_context(ThreadingHTTPServer(
+                (OPERATOR_IPS[name], OPERATOR_PORT), make_handler(journal, token, operator=(name, credentials)),
+            ))
+            stack.enter_context(serving(operator_server))
         yield server
+
+
+def prompt_operator_credentials() -> dict[str, OperatorCredentials]:
+    accounts = {}
+    for name in OPERATOR_IPS:
+        print(f"Set demo operator credentials for {DEVICES[name]}.")
+        username = input("Username: ").strip()
+        password = getpass("Password: ")
+        if not operator_fields_valid(username, password):
+            raise ValueError("Enter a username and password of 1 to 256 characters.")
+        if password != getpass("Confirm password: "):
+            raise ValueError("Passwords do not match.")
+        accounts[name] = OperatorCredentials.create(username, password)
+    return accounts
+
+
+def sign_in_from_terminal(address: str, source_ip: str = OPERATOR_EXPECTED_IP) -> bool:
+    print(f"Operator sign-in at {address}:{OPERATOR_PORT} from {source_ip} (Ctrl+C to quit)")
+    with closing(HTTPConnection(address, OPERATOR_PORT, source_address=(source_ip, 0), timeout=5)) as connection:
+        while True:
+            username = input("Username: ")
+            password = getpass("Password: ")
+            if not operator_fields_valid(username, password, allow_empty=True):
+                print("Username and password must each be at most 256 characters.")
+                continue
+            body = json.dumps({"username": username, "password": password}, ensure_ascii=False).encode()
+            connection.request("POST", OPERATOR_LOGIN_PATH, body, {"Content-Type": "application/json"})
+            with connection.getresponse() as response:
+                result = json.loads(response.read(4096))
+                print(result.get("message") or result.get("error") or response.reason)
+                if response.status != HTTPStatus.UNAUTHORIZED:
+                    return response.status == HTTPStatus.OK
 
 
 def main() -> None:
@@ -542,7 +661,10 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--db", type=Path, default=Path("device-journal.sqlite3"))
     parser.add_argument("--feed-bind", type=private_device_address, help="Serve the authenticated feed on this private adapter")
+    parser.add_argument("--feed-token-file", type=Path, help="Read the lab feed token from this file")
     parser.add_argument("--open-browser", action="store_true", help="Open the device console in the browser")
+    parser.add_argument("--operator-logins", action="store_true", help="Set up interactive loopback operator sign-ins")
+    parser.add_argument("--unusual-source", action="store_true", help="Use the alternate loopback source in the login demo")
     commands = parser.add_mutually_exclusive_group()
     commands.add_argument(
         "--stage-zero-price-water", action="store_true",
@@ -553,10 +675,28 @@ def main() -> None:
         help="Record a simulated unauthorized GoGrab configuration request in the local journal",
     )
     commands.add_argument(
-        "--replay-login-denial", choices=AUTOMATIC_DEVICES,
+        "--replay-login-denial", choices=tuple(OPERATOR_IPS),
         help="Replay one synthetic operator sign-in in the local journal",
     )
+    commands.add_argument(
+        "--operator-login", choices=tuple(OPERATOR_IPS.values()),
+        help="Sign in to one local demo machine from this terminal",
+    )
     args = parser.parse_args()
+    if args.unusual_source and not args.operator_login:
+        parser.error("Use --unusual-source with --operator-login.")
+    if (args.operator_logins or args.operator_login) and not sys.stdin.isatty():
+        parser.error("Run the operator login demo in an interactive terminal.")
+    if args.operator_login:
+        try:
+            source_ip = OPERATOR_UNUSUAL_IP if args.unusual_source else OPERATOR_EXPECTED_IP
+            if not sign_in_from_terminal(args.operator_login, source_ip):
+                raise SystemExit(1)
+        except (EOFError, KeyboardInterrupt):
+            parser.exit(1, "Operator sign-in canceled.\n")
+        except (HTTPException, OSError, ValueError) as error:
+            parser.exit(1, f"Could not sign in to the local simulator: {error}\n")
+        return
     if args.stage_zero_price_water or args.replay_configuration_denial or args.replay_login_denial:
         if not args.db.is_file():
             parser.error("Pass the existing journal used by the running console with --db.")
@@ -575,20 +715,32 @@ def main() -> None:
             parser.exit(1, f"Could not stage the presentation scenario: {error}\n")
         print("Next Water Bottle checkout staged at INR 0. Catalog price remains INR 20.")
         return
-    token = os.environ.get("IOT_DEVICE_FEED_TOKEN", "")
+    try:
+        token = (
+            args.feed_token_file.read_text(encoding="ascii").strip()
+            if args.feed_token_file else os.environ.get("IOT_DEVICE_FEED_TOKEN", "")
+        )
+    except (OSError, UnicodeError) as error:
+        parser.error(f"Could not read the device feed token file: {error}")
     if len(token) < 16 or not token.isascii() or any(char.isspace() for char in token):
-        parser.error("Set IOT_DEVICE_FEED_TOKEN to an ASCII token of at least 16 characters.")
+        parser.error("Set an ASCII feed token of at least 16 characters with --feed-token-file or IOT_DEVICE_FEED_TOKEN.")
     journal = Journal(args.db.resolve())
     try:
-        with device_listeners(args.host, args.port, journal, token, feed_bind=args.feed_bind) as server:
+        credentials = prompt_operator_credentials() if args.operator_logins else None
+        with device_listeners(
+            args.host, args.port, journal, token, feed_bind=args.feed_bind,
+            operator_credentials=credentials,
+        ) as server:
             url = f"http://{args.host}:{server.server_port}/"
             print(f"Devices and live journal: {url}", flush=True)
+            for name in credentials or {}:
+                print(f"{DEVICES[name]} operator sign-in: {OPERATOR_IPS[name]}:{OPERATOR_PORT}", flush=True)
             if args.open_browser:
                 webbrowser.open_new_tab(url)
             server.serve_forever()
-    except KeyboardInterrupt:
+    except (EOFError, KeyboardInterrupt):
         pass
-    except OSError as error:
+    except (OSError, ValueError) as error:
         parser.exit(1, f"Could not start the device lab: {error}\n")
 
 
