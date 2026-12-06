@@ -24,3 +24,11 @@
   operator: equals
   value: guest_unlock_denied
   severity: high
+
+- id: IOT-DEV-006
+  title: Vending payment mismatch
+  description: Payment received differed from the catalog price.
+  type: payment
+  metric: received_amount_inr
+  operator: differs_from_expected
+  severity: high

@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import random
+import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
@@ -21,12 +22,14 @@ from uuid import uuid4
 
 ASSETS = Path(__file__).resolve().parent
 DEVICES = {"gograb": "gograb-01", "coffee": "coffee-station-01", "home": "smart-home-01"}
-PRODUCTS = (
-    {"slot": "A1", "name": "Water", "price": 20},
-    {"slot": "A2", "name": "Orange soda", "price": 35},
-    {"slot": "B1", "name": "Potato chips", "price": 25},
-    {"slot": "B2", "name": "Chocolate", "price": 40},
-)
+WATER_SLOT = "A1"
+STOCK_CAPACITY = 6
+PRODUCTS = {
+    WATER_SLOT: {"name": "Water Bottle", "price": 20},
+    "A2": {"name": "Orange Soda", "price": 35},
+    "B1": {"name": "Potato Chips", "price": 25},
+    "B2": {"name": "Chocolate", "price": 40},
+}
 RECIPES = {"espresso": (60, 9), "americano": (150, 9), "double espresso": (120, 18)}
 AUTOMATIC_DEVICES = ("gograb", "coffee")
 STATIC = {
@@ -37,29 +40,25 @@ STATIC = {
 
 
 def vending_action(state: dict, action: str, value: str) -> tuple[HTTPStatus, str, str]:
-    if action == "select" and value in {item["slot"] for item in PRODUCTS}:
-        state["selected"] = value
-        return HTTPStatus.OK, "product_selected", f"Selected slot {value}."
-    if action == "pay" and value in {"10", "20", "50"}:
-        state["credit"] += int(value)
-        return HTTPStatus.OK, "credit_added", f"Added Rs {value} in demo credit."
-    if action == "refund":
-        amount = state["credit"]
-        state["credit"] = 0
-        return HTTPStatus.OK, "credit_refunded", f"Returned Rs {amount} in demo credit."
-    if action == "purchase":
-        item = next(item for item in PRODUCTS if item["slot"] == state["selected"])
-        if not state["stock"][item["slot"]]:
-            return HTTPStatus.CONFLICT, "out_of_stock", f"{item['name']} is out of stock."
-        if state["credit"] < item["price"]:
-            return HTTPStatus.PAYMENT_REQUIRED, "purchase_denied", "Insufficient demo credit."
-        state["credit"] -= item["price"]
-        state["stock"][item["slot"]] -= 1
-        state["dispensed"] = item["name"]
-        return HTTPStatus.OK, "product_dispensed", f"Dispensed {item['name']} from {item['slot']}."
-    if action == "change_price":
-        return HTTPStatus.FORBIDDEN, "configuration_change_denied", "Guest price change was denied."
+    if action == "select" and value in PRODUCTS:
+        state.update(selected=value, checkout_id=uuid4().hex)
+        return HTTPStatus.OK, "product_selected", f"Selected {PRODUCTS[value]['name']}."
     raise ValueError("Unknown GoGrab control")
+
+
+def vending_checkout(state: dict) -> dict:
+    slot = state["selected"]
+    product = PRODUCTS[slot]
+    amount = 0 if slot == WATER_SLOT and state.get("zero_price_water") else product["price"]
+    return {
+        "id": state.get("checkout_id", "initial"),
+        "product": product["name"], "amount_inr": amount,
+        "available": state["stock"][slot] > 0 and slot not in state.get("sales_paused", []),
+    }
+
+
+def product_controls(state: dict) -> dict[str, bool]:
+    return {product["name"]: slot in state.get("sales_paused", []) for slot, product in PRODUCTS.items()}
 
 
 def coffee_action(state: dict, action: str, value: str) -> tuple[HTTPStatus, str, str]:
@@ -116,8 +115,8 @@ class Journal:
             db.execute("INSERT OR IGNORE INTO metadata VALUES (1, ?)", (uuid4().hex,))
             self.stream_id = db.execute("SELECT stream_id FROM metadata WHERE id = 1").fetchone()[0]
             initial = {
-                "gograb": {"selected": "A1", "stock": dict.fromkeys(("A1", "A2", "B1", "B2"), 6),
-                           "credit": 0, "dispensed": ""},
+                "gograb": {"selected": WATER_SLOT, "stock": dict.fromkeys(PRODUCTS, STOCK_CAPACITY),
+                           "checkout_id": uuid4().hex, "dispensed": ""},
                 "coffee": {"recipe": "espresso", "water": 600, "beans": 90, "cup": ""},
                 "home": {"light": False, "temperature": 22, "locked": True},
             }
@@ -132,7 +131,7 @@ class Journal:
         return sqlite3.connect(self.path, timeout=5)
 
     @staticmethod
-    def record(db, name, event_type, message, status, src_ip=None, *, origin=None):
+    def record(db, name, event_type, message, status, src_ip=None, *, origin=None, details=None):
         event = {
             "record_id": uuid4().hex,
             "timestamp": datetime.now(UTC).isoformat(timespec="microseconds"),
@@ -146,6 +145,8 @@ class Journal:
             event["src_ip"] = src_ip
         if origin:
             event["origin"] = origin
+        if details:
+            event.update(details)
         db.execute("INSERT INTO events (event) VALUES (?)", (json.dumps(event),))
         return event
 
@@ -153,11 +154,115 @@ class Journal:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             state = json.loads(db.execute("SELECT state FROM devices WHERE name = ?", (name,)).fetchone()[0])
+            if name == "gograb":
+                state.pop("credit", None)
+                if action == "pay":
+                    return self._pay(db, state, value, src_ip)
             status, event_type, message = ACTIONS[name](state, action, value)
             if status < 400:
                 db.execute("UPDATE devices SET state = ? WHERE name = ?", (json.dumps(state), name))
             event = self.record(db, name, event_type, message, status, src_ip)
             return status, {"state": state, "event": event}
+
+    def _pay(self, db, state: dict, checkout_id: str, src_ip: str) -> tuple[HTTPStatus, dict]:
+        checkout = vending_checkout(state)
+        if not hmac.compare_digest(checkout_id.encode(), checkout["id"].encode()):
+            return HTTPStatus.CONFLICT, {"message": "Checkout updated. Review the amount and try again."}
+        if not checkout["available"]:
+            return HTTPStatus.CONFLICT, {"message": f"{checkout['product']} is out of stock."}
+
+        slot = state["selected"]
+        product = checkout["product"]
+        expected = PRODUCTS[slot]["price"]
+        received = checkout["amount_inr"]
+        origin = "simulator_scenario" if slot == WATER_SLOT and state.pop("zero_price_water", False) else None
+        state["stock"][slot] -= 1
+        state.update(dispensed=product, checkout_id=uuid4().hex)
+        db.execute("UPDATE devices SET state = ? WHERE name = 'gograb'", (json.dumps(state),))
+        self.record(
+            db, "gograb", "payment_received", f"{product}: received ₹{received}, catalog price ₹{expected}.",
+            HTTPStatus.OK, src_ip, origin=origin, details={
+                "product": product, "expected_amount_inr": expected, "received_amount_inr": received,
+            },
+        )
+        event = self.record(
+            db, "gograb", "product_dispensed", f"Dispensed {product}.", HTTPStatus.OK, src_ip,
+            origin=origin,
+        )
+        return HTTPStatus.OK, {"event": event}
+
+    def stage_zero_price_water(self) -> None:
+        """Arrange one simulated Water Bottle checkout with a zero-rupee quote."""
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            state = json.loads(db.execute("SELECT state FROM devices WHERE name = 'gograb'").fetchone()[0])
+            if WATER_SLOT in state.get("sales_paused", []):
+                raise ValueError("Restore Water Bottle sales from the IDS before staging another checkout.")
+            if state["stock"][WATER_SLOT] <= 0:
+                raise ValueError("Water Bottle is out of stock. Use --restock-water to refill the lab slot.")
+            state.update(zero_price_water=True, checkout_id=uuid4().hex)
+            db.execute("UPDATE devices SET state = ? WHERE name = 'gograb'", (json.dumps(state),))
+
+    def restock_water(self) -> None:
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            state = json.loads(db.execute("SELECT state FROM devices WHERE name = 'gograb'").fetchone()[0])
+            state["stock"][WATER_SLOT] = STOCK_CAPACITY
+            db.execute("UPDATE devices SET state = ? WHERE name = 'gograb'", (json.dumps(state),))
+            self.record(db, "gograb", "product_restocked", "Water Bottle stock refilled.", HTTPStatus.OK)
+
+    def control_product(self, request: dict) -> dict:
+        operation = request.get("operation")
+        product = request.get("product")
+        incident_id = request.get("incident_id")
+        receipts = request.get("receipts")
+        slot = next((key for key, item in PRODUCTS.items() if item["name"] == product), None)
+        if (
+            slot is None or operation not in ("automatic_pause", "pause", "restore")
+            or not isinstance(incident_id, str) or not re.fullmatch(r"incident_[a-f0-9]{20}", incident_id)
+            or not isinstance(receipts, list) or not 1 <= len(receipts) <= 2
+            or not all(isinstance(receipt, str) and re.fullmatch(r"[a-f0-9]{32}", receipt) for receipt in receipts)
+        ):
+            raise ValueError("Invalid product control request.")
+
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            state = json.loads(db.execute("SELECT state FROM devices WHERE name = 'gograb'").fetchone()[0])
+            paused = state.setdefault("sales_paused", [])
+            restore_offsets = state.setdefault("sales_restore_offsets", {})
+            after = restore_offsets.get(slot, 0) if operation == "automatic_pause" else 0
+            verified = db.execute(
+                """SELECT COUNT(DISTINCT json_extract(event, '$.record_id')) FROM events
+                   WHERE cursor > ? AND json_extract(event, '$.record_id') IN (SELECT value FROM json_each(?))
+                     AND json_extract(event, '$.device_id') = 'gograb-01'
+                     AND json_extract(event, '$.event_type') = 'payment_received'
+                     AND json_extract(event, '$.product') = ?
+                     AND json_extract(event, '$.expected_amount_inr') <> json_extract(event, '$.received_amount_inr')""",
+                (after, json.dumps(receipts), product),
+            ).fetchone()[0]
+            should_pause = operation != "restore"
+            if operation != "automatic_pause" and verified == 0:
+                raise ValueError("Payment evidence does not match this device journal.")
+            if (operation == "automatic_pause" and verified < 2) or (slot in paused) == should_pause:
+                return {"controls": product_controls(state), "event": None}
+
+            if should_pause:
+                paused.append(slot)
+            else:
+                paused.remove(slot)
+                restore_offsets[slot] = db.execute("SELECT COALESCE(MAX(cursor), 0) FROM events").fetchone()[0]
+            if slot == WATER_SLOT:
+                state.pop("zero_price_water", None)
+            if slot == state["selected"]:
+                state["checkout_id"] = uuid4().hex
+            db.execute("UPDATE devices SET state = ? WHERE name = 'gograb'", (json.dumps(state),))
+            event_type = "product_sales_paused" if should_pause else "product_sales_restored"
+            message = f"Sales {'paused' if should_pause else 'restored'} for {product}."
+            event = self.record(
+                db, "gograb", event_type, message, HTTPStatus.OK, origin="device_control",
+                details={"product": product, "incident_id": incident_id, "operation": operation},
+            )
+            return {"controls": product_controls(state), "event": event}
 
     def set_automatic_logs(self, name: str, value: str) -> dict[str, str]:
         if name not in AUTOMATIC_DEVICES or value not in {"on", "off"}:
@@ -192,24 +297,33 @@ class Journal:
             logs = [json.loads(event) for (event,) in db.execute(
                 "SELECT event FROM events ORDER BY cursor DESC LIMIT 35"
             )]
+        gograb = states["gograb"]
+        checkout = vending_checkout(gograb)
+        gograb.pop("credit", None)
+        gograb.pop("zero_price_water", None)
+        gograb.pop("checkout_id", None)
+        gograb.pop("sales_restore_offsets", None)
         with self.automatic_lock:
             automatic_logs = {name: name in self.automatic_logs for name in AUTOMATIC_DEVICES}
         return {
-            "states": states, "logs": logs, "products": PRODUCTS, "device_ids": DEVICES,
+            "states": states, "logs": logs, "checkout": checkout, "device_ids": DEVICES,
             "automatic_logs": automatic_logs,
         }
 
     def feed(self, stream: str, after: int) -> dict:
         start = after if stream == self.stream_id else 0
         with closing(self.connect()) as db:
+            db.execute("BEGIN")
             rows = db.execute(
                 "SELECT cursor, event FROM events WHERE cursor > ? ORDER BY cursor LIMIT 100",
                 (start,),
             ).fetchall()
+            state = json.loads(db.execute("SELECT state FROM devices WHERE name = 'gograb'").fetchone()[0])
         return {
             "stream_id": self.stream_id,
             "next_cursor": rows[-1][0] if rows else start,
             "events": [json.loads(event) for _, event in rows],
+            "product_controls": product_controls(state),
         }
 
 
@@ -218,7 +332,7 @@ def automatic_log_options(name: str, state: dict) -> list[tuple[str, str]]:
     if name == "gograb":
         options.extend([
             ("inventory_checked", f"Inventory checked: {sum(state['stock'].values())} items in stock."),
-            ("payment_status_checked", f"Payment terminal online. Rs {state['credit']} credit available."),
+            ("payment_status_checked", "Payment terminal online."),
         ])
     else:
         options.extend([
@@ -230,6 +344,10 @@ def automatic_log_options(name: str, state: dict) -> list[tuple[str, str]]:
 
 def make_handler(journal: Journal, token: str):
     class Handler(BaseHTTPRequestHandler):
+        def authorized(self) -> bool:
+            provided = self.headers.get("Authorization", "")
+            return hmac.compare_digest(provided.encode(), f"Bearer {token}".encode())
+
         def respond(self, status, body, content_type="application/json; charset=utf-8"):
             if isinstance(body, dict):
                 body = json.dumps(body).encode("utf-8")
@@ -253,8 +371,7 @@ def make_handler(journal: Journal, token: str):
             elif url.path == "/api/state":
                 self.respond(HTTPStatus.OK, journal.snapshot())
             elif url.path == "/api/feed":
-                provided = self.headers.get("Authorization", "")
-                if not hmac.compare_digest(provided.encode(), f"Bearer {token}".encode()):
+                if not self.authorized():
                     self.respond(HTTPStatus.UNAUTHORIZED, {"error": "A device feed token is required."})
                     return
                 params = parse_qs(url.query)
@@ -270,8 +387,12 @@ def make_handler(journal: Journal, token: str):
                 self.respond(HTTPStatus.NOT_FOUND, {"error": "Unknown route."})
 
         def do_POST(self):
-            if self.path != "/api/action":
+            control = self.path == "/api/product-controls"
+            if not control and self.path != "/api/action":
                 self.respond(HTTPStatus.NOT_FOUND, {"error": "Unknown route."})
+                return
+            if control and not self.authorized():
+                self.respond(HTTPStatus.UNAUTHORIZED, {"error": "A device feed token is required."})
                 return
             if self.headers.get_content_type() != "application/json":
                 self.respond(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Send a JSON action."})
@@ -284,6 +405,9 @@ def make_handler(journal: Journal, token: str):
                 data = json.loads(self.rfile.read(size))
                 if not isinstance(data, dict):
                     raise TypeError("Expected an action object.")
+                if control:
+                    self.respond(HTTPStatus.OK, journal.control_product(data))
+                    return
                 device, action, value = (data.get(key, "") for key in ("device", "action", "value"))
                 if not all(isinstance(field, str) for field in (device, action, value)):
                     raise ValueError("Invalid action fields.")
@@ -323,7 +447,27 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--db", type=Path, default=Path("device-journal.sqlite3"))
+    commands = parser.add_mutually_exclusive_group()
+    commands.add_argument(
+        "--stage-zero-price-water", action="store_true",
+        help="Stage one simulated GoGrab Water Bottle checkout at INR 0 in this journal",
+    )
+    commands.add_argument("--restock-water", action="store_true", help="Refill the lab's Water Bottle slot")
     args = parser.parse_args()
+    if args.stage_zero_price_water or args.restock_water:
+        if not args.db.is_file():
+            parser.error("Pass the existing journal used by the running console with --db.")
+        try:
+            journal = Journal(args.db.resolve())
+            if args.restock_water:
+                journal.restock_water()
+                print("Water Bottle stock refilled.")
+                return
+            journal.stage_zero_price_water()
+        except (OSError, ValueError, sqlite3.OperationalError) as error:
+            parser.exit(1, f"Could not stage the presentation scenario: {error}\n")
+        print("Next Water Bottle checkout staged at INR 0. Catalog price remains INR 20.")
+        return
     token = os.environ.get("IOT_DEVICE_FEED_TOKEN", "")
     if len(token) < 16 or not token.isascii() or any(char.isspace() for char in token):
         parser.error("Set IOT_DEVICE_FEED_TOKEN to an ASCII token of at least 16 characters.")

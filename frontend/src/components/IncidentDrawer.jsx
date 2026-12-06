@@ -20,7 +20,7 @@ import {
 import { Badge, StatusBadge } from './Badge'
 import { RiskScore } from './RiskScore'
 import { getMitreInfo } from '../utils/mitre'
-import { time, shortId } from '../utils/formatters'
+import { formatResponseReason, time, shortId } from '../utils/formatters'
 
 const ACTION_DEFINITIONS = [
   {
@@ -73,7 +73,7 @@ const ACTION_DEFINITIONS = [
   },
 ]
 
-export function IncidentDrawer({ id, onClose, onRefresh }) {
+export function IncidentDrawer({ id, deviceFeed, onClose, onRefresh }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -82,6 +82,10 @@ export function IncidentDrawer({ id, onClose, onRefresh }) {
   const [copiedField, setCopiedField] = useState('')
   const [selectedAlert, setSelectedAlert] = useState(null)
   const [customReason, setCustomReason] = useState('')
+  const [mitigation, setMitigation] = useState(null)
+  const [requestingMitigation, setRequestingMitigation] = useState(false)
+  const [mitigationError, setMitigationError] = useState('')
+  const [showBriefing, setShowBriefing] = useState(false)
   const [activeTab, setActiveTab] = useState('triage') // 'triage', 'evidence', 'history'
 
   const loadData = useCallback(async () => {
@@ -139,7 +143,9 @@ export function IncidentDrawer({ id, onClose, onRefresh }) {
     try {
       const reason =
         customReason.trim() ||
-        `Approved simulated response [${actionType}] from Tier 2 SOC Analyst`
+        (mitigation?.source === 'gemini' && mitigation.action_type === actionType
+          ? `Analyst approved AI-suggested simulation [${actionType}]`
+          : `Approved simulated response [${actionType}] from Tier 2 SOC Analyst`)
       const res = await fetch(`/api/incidents/${id}/responses`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -163,9 +169,49 @@ export function IncidentDrawer({ id, onClose, onRefresh }) {
     }
   }
 
+  const requestMitigation = async () => {
+    setRequestingMitigation(true)
+    setMitigation(null)
+    setMitigationError('')
+    try {
+      const res = await fetch(`/api/incidents/${id}/mitigation-suggestion`, { method: 'POST' })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(body.detail || 'Could not load a mitigation suggestion.')
+      setMitigation(body)
+    } catch (err) {
+      setMitigationError(err.message)
+    } finally {
+      setRequestingMitigation(false)
+    }
+  }
+
+  const changeProduct = async (product, operation) => {
+    setBusy(true)
+    setError('')
+    setActionSuccess('')
+    try {
+      const response = await fetch(`/api/incidents/${id}/product-controls`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ product, operation }),
+      })
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(body.detail || 'Could not confirm the action with GoGrab.')
+      setActionSuccess(`${product} sales ${body.paused ? 'paused' : 'restored'} on GoGrab.`)
+      setMitigation(null)
+      await loadData()
+      onRefresh?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const incident = data?.incident
   const alerts = data?.alerts || []
   const actions = data?.actions || []
+  const products = data?.payment_products || []
   const mitre = incident ? getMitreInfo(incident.title) : null
 
   return (
@@ -301,6 +347,27 @@ export function IncidentDrawer({ id, onClose, onRefresh }) {
                   </div>
                   <p className="incident-summary-text">{incident.summary}</p>
 
+                  <div className="mitigation-suggestion">
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={requestingMitigation}
+                      onClick={() => {
+                        setShowBriefing(true)
+                        requestMitigation()
+                      }}
+                    >
+                      {showBriefing && requestingMitigation ? 'Preparing briefing…' : 'Generate incident briefing'}
+                    </button>
+                    {showBriefing && mitigationError && <p className="text-critical" role="alert">{mitigationError}</p>}
+                    {showBriefing && mitigation?.briefing && (
+                      <div role="status">
+                        <strong>{mitigation.source === 'gemini' ? 'AI incident briefing' : 'Incident briefing'}</strong>
+                        <p className="mitigation-explanation">{mitigation.briefing}</p>
+                      </div>
+                    )}
+                  </div>
+
                   {/* MITRE ATT&CK Matrix Tagging */}
                   {mitre && (
                     <div className="mitre-strip">
@@ -368,11 +435,65 @@ export function IncidentDrawer({ id, onClose, onRefresh }) {
                 <div className="drawer-card highlight-card">
                   <div className="card-sub-header">
                     <ShieldAlert size={14} className="text-warning" />
-                    <span>Simulated response</span>
+                    <span>Response</span>
                   </div>
                   <p className="workbench-hint">
-                    Choose a response to simulate. Results are recorded in the response log.
+                    The six general response options run in simulation mode.
                   </p>
+
+                  <div className="mitigation-suggestion">
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={requestMitigation}
+                      disabled={busy || requestingMitigation}
+                    >
+                      {requestingMitigation ? 'Requesting suggestion…' : 'Suggest mitigation'}
+                    </button>
+                    {mitigationError && <p className="text-critical" role="alert">{mitigationError}</p>}
+                    {mitigation && (
+                      <div role="status">
+                        <strong>{mitigation.source === 'gemini' ? 'AI suggestion' : 'Rule-based suggestion'}</strong>
+                        {mitigation.detail && <p>{mitigation.detail}</p>}
+                        <p className="mitigation-explanation">
+                          {mitigation.explanation.replace(/\bGemini(?:-[0-9][\w.-]*)?\b/gi, 'AI')}
+                        </p>
+                        {mitigation.verification && <p>{mitigation.verification}</p>}
+                      </div>
+                    )}
+                  </div>
+
+                  {products.length > 0 && (
+                    <div className="drawer-card">
+                      <div className="card-sub-header">
+                        <Lock size={14} className="text-warning" />
+                        <span>GoGrab product sales</span>
+                      </div>
+                      <p className="workbench-hint">Two separate payment mismatches pause sales until you restore them.</p>
+                      {products.map((product) => {
+                        const paused = deviceFeed?.product_controls?.[product]
+                        const available = deviceFeed?.state === 'connected' && typeof paused === 'boolean'
+                        const suggested = available && !paused && mitigation?.action_type === 'PAUSE_PRODUCT_SALES'
+                        return (
+                          <div key={product} className="product-response-row">
+                            <div>
+                              <strong>{product}</strong>
+                              <p>{available ? (paused ? 'Sales paused' : 'Sales enabled') : 'Device control unavailable'}</p>
+                            </div>
+                            <button
+                              type="button"
+                              className={`btn ${suggested ? 'btn-primary' : 'btn-secondary'}`}
+                              disabled={busy || !available}
+                              onClick={() => changeProduct(product, paused ? 'restore' : 'pause')}
+                            >
+                              {paused ? 'Restore sales' : 'Pause sales'}
+                              {suggested && ' · Suggested'}
+                            </button>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
 
                   <div className="response-reason-input-wrap">
                     <input
@@ -387,9 +508,11 @@ export function IncidentDrawer({ id, onClose, onRefresh }) {
 
                   <div className="action-buttons-grid">
                     {ACTION_DEFINITIONS.map((action) => {
-                      const isRecommended =
-                        incident.risk_score >= action.recommendedMinScore &&
+                      const isSuggested = mitigation?.action_type === action.type
+                      const isRecommended = isSuggested || (
+                        !mitigation && incident.risk_score >= action.recommendedMinScore &&
                         action.recommendedMinScore >= 60
+                      )
 
                       const ActionIcon = action.icon
 
@@ -406,7 +529,7 @@ export function IncidentDrawer({ id, onClose, onRefresh }) {
                             <ActionIcon size={14} />
                             <span className="action-btn-label">{action.label}</span>
                             {isRecommended && (
-                              <span className="rec-badge">Recommended</span>
+                              <span className="rec-badge">{isSuggested ? 'Suggested' : 'Recommended'}</span>
                             )}
                           </div>
                           <span className="action-btn-desc">{action.desc}</span>
@@ -498,7 +621,7 @@ export function IncidentDrawer({ id, onClose, onRefresh }) {
 
                   {actions.length === 0 ? (
                     <div className="empty-history-state">
-                      <span>No response simulations recorded for this incident yet.</span>
+                      <span>No responses recorded for this incident yet.</span>
                       <small>Execute a response action from the Investigation tab to test containment.</small>
                     </div>
                   ) : (
@@ -515,7 +638,7 @@ export function IncidentDrawer({ id, onClose, onRefresh }) {
                               <span>Actor: <strong>{act.actor || 'Analyst'}</strong></span>
                               <span>Mode: <em>{act.mode || 'simulated'}</em></span>
                             </div>
-                            <p className="history-reason">"{act.reason}"</p>
+                            <p className="history-reason">"{formatResponseReason(act.reason)}"</p>
                             <div className="history-result font-mono">{act.result}</div>
                           </div>
                         </div>

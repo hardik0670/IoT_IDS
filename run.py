@@ -10,8 +10,10 @@ import shutil
 import subprocess
 import sys
 import venv
+import webbrowser
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
+from urllib.request import ProxyHandler, build_opener
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
@@ -50,7 +52,7 @@ def prepare_backend() -> Path:
         print("Creating the Python environment…", flush=True)
         venv.create(environment, with_pip=True)
     probe = subprocess.run(
-        [python, "-c", "import iot_ai_ids, duckdb, fastapi, multipart, pandas, sklearn, uvicorn"],
+        [python, "-c", "import iot_ai_ids, dotenv, duckdb, fastapi, multipart, pandas, sklearn, uvicorn, yaml"],
         cwd=ROOT, capture_output=True,
     )
     if probe.returncode:
@@ -62,10 +64,13 @@ def prepare_backend() -> Path:
 def prepare_frontend() -> None:
     built_index = FRONTEND / "dist/index.html"
     lockfile = FRONTEND / "package-lock.json"
+    has_build = built_index.is_file() and (FRONTEND / "dist/assets").is_dir()
+    if has_build and not lockfile.is_file():
+        return  # The Kali launcher ships a prebuilt dashboard.
     inputs = [lockfile, FRONTEND / "index.html", FRONTEND / "vite.config.js"]
     inputs.extend(path for path in (FRONTEND / "src").rglob("*") if path.is_file())
     if (
-        built_index.is_file() and (FRONTEND / "dist/assets").is_dir()
+        has_build
         and all(path.stat().st_mtime_ns <= built_index.stat().st_mtime_ns for path in inputs)
     ):
         return
@@ -80,12 +85,37 @@ def prepare_frontend() -> None:
     subprocess.run([npm, "run", "build"], cwd=FRONTEND, check=True)
 
 
-def run_dashboard(python: Path, port: int, environment: dict[str, str]) -> int:
-    print(f"IDS dashboard: http://{LOCAL_HOST}:{port}/", flush=True)
-    return subprocess.run(
-        [python, "-m", "uvicorn", "iot_ai_ids.api:app", "--host", LOCAL_HOST, "--port", str(port)],
-        cwd=ROOT, env=environment,
-    ).returncode
+def open_browser_when_ready(dashboard_url: str, device_url: str | None, stop: Event) -> None:
+    opener = build_opener(ProxyHandler({}))
+    while not stop.is_set():
+        try:
+            with opener.open(f"{dashboard_url}api/health", timeout=1):
+                break
+        except OSError:
+            stop.wait(0.5)
+    if not stop.is_set():
+        webbrowser.open_new_tab(dashboard_url)
+        if device_url:
+            webbrowser.open_new_tab(f"{device_url}/")
+
+
+def run_dashboard(
+    python: Path, port: int, environment: dict[str, str], *, open_browser: bool = False,
+) -> int:
+    dashboard_url = f"http://{LOCAL_HOST}:{port}/"
+    print(f"IDS dashboard: {dashboard_url}", flush=True)
+    stop = Event()
+    if open_browser:
+        Thread(target=open_browser_when_ready, args=(
+            dashboard_url, environment.get("IOT_DEVICE_FEED_URL"), stop,
+        ), daemon=True).start()
+    try:
+        return subprocess.run(
+            [python, "-m", "uvicorn", "iot_ai_ids.api:app", "--host", LOCAL_HOST, "--port", str(port)],
+            cwd=ROOT, env=environment,
+        ).returncode
+    finally:
+        stop.set()
 
 
 def main() -> int:
@@ -94,6 +124,7 @@ def main() -> int:
     parser.add_argument("--port", type=port_number, default=8000, help="Dashboard port")
     parser.add_argument("--device-port", type=port_number, default=8766, help="Local device console port")
     parser.add_argument("--device-url", type=device_url, help="Use a device console on a separate lab machine")
+    parser.add_argument("--open-browser", action="store_true", help="Open the dashboard and device console once ready")
     args = parser.parse_args()
     if sys.version_info < (3, 11):
         parser.error("Python 3.11 or newer is required.")
@@ -117,7 +148,7 @@ def main() -> int:
         python = prepare_backend()
         prepare_frontend()
         if args.mode == "dashboard" or args.device_url:
-            return run_dashboard(python, args.port, environment)
+            return run_dashboard(python, args.port, environment, open_browser=args.open_browser)
 
         from scripts.device_lab.server import DeviceServer, Journal
 
@@ -131,7 +162,7 @@ def main() -> int:
             thread = Thread(target=server.serve_forever, name="device-lab")
             thread.start()
             try:
-                return run_dashboard(python, args.port, environment)
+                return run_dashboard(python, args.port, environment, open_browser=args.open_browser)
             finally:
                 server.shutdown()
                 thread.join()

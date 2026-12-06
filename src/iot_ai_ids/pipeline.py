@@ -164,7 +164,18 @@ def ingest_device_events(
         transaction.initialize()
         transaction.upsert_events(events, append_only=True)
         history = transaction.query_df(
-            "SELECT * FROM events WHERE asset_id IN (SELECT unnest(?)) ORDER BY timestamp, event_id",
+            """
+            SELECT *,
+                   CASE WHEN event_type = 'payment_received' THEN
+                       json_extract_string(try_cast(raw_json AS JSON), '$.product') END AS product,
+                   CASE WHEN event_type = 'payment_received' THEN try_cast(
+                       json_extract_string(try_cast(raw_json AS JSON), '$.expected_amount_inr')
+                       AS DOUBLE) END AS expected_amount_inr,
+                   CASE WHEN event_type = 'payment_received' THEN try_cast(
+                       json_extract_string(try_cast(raw_json AS JSON), '$.received_amount_inr')
+                       AS DOUBLE) END AS received_amount_inr
+            FROM events WHERE asset_id IN (SELECT unnest(?)) ORDER BY timestamp, event_id
+            """,
             [events["asset_id"].unique().tolist()],
         )
         transaction.upsert_assets_from_events(history)

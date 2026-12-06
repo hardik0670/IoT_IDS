@@ -30,35 +30,24 @@
             <div class="display-case" aria-label="Select a product">
               <button type="button" class="product water" data-action="select" data-value="A1">
                 <span class="pack" aria-hidden="true"><i>H₂O</i></span>
-                <span class="product-tag"><b>A1</b> Water <strong>₹20</strong></span>
-                <small data-stock="A1"></small>
+                <span class="product-tag">Water Bottle</span>
               </button>
               <button type="button" class="product soda" data-action="select" data-value="A2">
                 <span class="pack" aria-hidden="true"><i>POP</i></span>
-                <span class="product-tag"><b>A2</b> Orange soda <strong>₹35</strong></span>
-                <small data-stock="A2"></small>
+                <span class="product-tag">Orange Soda</span>
               </button>
               <button type="button" class="product chips" data-action="select" data-value="B1">
                 <span class="pack" aria-hidden="true"><i>CRISP</i></span>
-                <span class="product-tag"><b>B1</b> Potato chips <strong>₹25</strong></span>
-                <small data-stock="B1"></small>
+                <span class="product-tag">Potato Chips</span>
               </button>
               <button type="button" class="product chocolate" data-action="select" data-value="B2">
                 <span class="pack" aria-hidden="true"><i>COCOA</i></span>
-                <span class="product-tag"><b>B2</b> Chocolate <strong>₹40</strong></span>
-                <small data-stock="B2"></small>
+                <span class="product-tag">Chocolate</span>
               </button>
             </div>
             <div class="payment">
-              <div class="lcd"><span>AVAILABLE CREDIT</span><strong id="credit">₹0</strong><span id="selected-slot">SLOT A1</span></div>
-              <span class="control-label">ADD DEMO CREDIT</span>
-              <div class="coin-buttons">
-                <button type="button" data-action="pay" data-value="10">₹10</button>
-                <button type="button" data-action="pay" data-value="20">₹20</button>
-                <button type="button" data-action="pay" data-value="50">₹50</button>
-              </div>
-              <button type="button" class="primary" data-action="purchase">Dispense</button>
-              <button type="button" data-action="refund">Return credit</button>
+              <div class="lcd"><span>SELECTED PRODUCT</span><strong id="selected-product">Water Bottle</strong></div>
+              <button type="button" class="primary" id="pay" data-action="pay" disabled>Pay</button>
             </div>
           </div>
           <div class="pickup"><span>PICK UP</span><strong id="pickup">Tray empty</strong></div>
@@ -66,10 +55,6 @@
         <div class="scenario">
           <div><h2>Automatic logs</h2><p>Generate randomized status and inventory checks.</p></div>
           <button type="button" data-action="automatic_logs" data-value="on" disabled>Start automatic logs</button>
-        </div>
-        <div class="scenario">
-          <div><h2>Guest service panel</h2><p>Test whether a guest can change a product price.</p></div>
-          <button type="button" class="deny" data-action="change_price">Request price change</button>
         </div>
       </section>
 

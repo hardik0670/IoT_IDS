@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
+from urllib.error import HTTPError
 from uuid import uuid4
 
 import pandas as pd
@@ -20,7 +21,9 @@ from pydantic import BaseModel
 from .config import get_settings
 from .connectors import DEVICE_LOG_SUFFIXES
 from .device_feed import DeviceFeed
+from .mitigation import suggest_mitigation
 from .pipeline import run_pipeline
+from .product_control import PAYMENT_RULE_ID, PRODUCT_NAMES
 from .response import ALLOWED_ACTIONS, simulate_response
 from .storage import Database
 
@@ -66,6 +69,11 @@ class ResponseRequest(BaseModel):
     reason: str = "Approved from the IoT AI IDS incident workspace"
 
 
+class ProductControlRequest(BaseModel):
+    product: str
+    operation: Literal["pause", "restore"]
+
+
 def _json_value(value: Any) -> Any:
     if value is None or value is pd.NaT:
         return None
@@ -102,7 +110,7 @@ def health() -> dict[str, str]:
 def device_feed_status() -> dict[str, Any]:
     feed = app.state.device_feed
     if feed:
-        return feed.status
+        return {**feed.status, "product_controls": feed.product_controls}
     detail = app.state.device_feed_error
     return {
         "state": "disconnected" if detail else "disabled",
@@ -187,7 +195,11 @@ def incident_detail(incident_id: str) -> dict[str, Any]:
         "SELECT * FROM actions WHERE incident_id = ? ORDER BY requested_at DESC",
         [incident_id],
     )
-    return {"incident": incident[0], "alerts": alerts, "actions": actions}
+    feed = getattr(app.state, "device_feed", None)
+    return {
+        "incident": incident[0], "alerts": alerts, "actions": actions,
+        "payment_products": feed.controls_for_incident(incident_id) if feed else [],
+    }
 
 
 @app.patch("/api/incidents/{incident_id}")
@@ -215,6 +227,80 @@ def create_response(incident_id: str, request: ResponseRequest) -> dict[str, Any
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/incidents/{incident_id}/mitigation-suggestion")
+def mitigation_suggestion(incident_id: str) -> dict[str, Any]:
+    incidents = records(
+        """
+        SELECT i.risk_score, i.severity, i.alert_count, i.status, i.asset_id, a.asset_type
+        FROM incidents i LEFT JOIN assets a USING (asset_id)
+        WHERE i.incident_id = ?
+        """,
+        [incident_id],
+    )
+    if not incidents:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    evidence = records(
+        """
+        SELECT al.event_id, al.severity,
+               json_extract_string(try_cast(al.evidence_json AS JSON), '$.rule_id') AS rule_id,
+               json_extract_string(try_cast(al.evidence_json AS JSON), '$.product') AS product,
+               json_extract_string(try_cast(e.raw_json AS JSON), '$.origin') AS origin,
+               try_cast(json_extract_string(try_cast(al.evidence_json AS JSON),
+                   '$.expected_amount_inr') AS INTEGER) AS expected_amount_inr,
+               try_cast(json_extract_string(try_cast(al.evidence_json AS JSON),
+                   '$.received_amount_inr') AS INTEGER) AS received_amount_inr
+        FROM alerts al JOIN incident_alerts ia USING (alert_id) LEFT JOIN events e USING (event_id)
+        WHERE ia.incident_id = ?
+        ORDER BY al.risk_score DESC, al.timestamp DESC, al.alert_id
+        LIMIT 32
+        """,
+        [incident_id],
+    )
+    product_details = {
+        row["product"]: {} for row in evidence
+        if row["rule_id"] == PAYMENT_RULE_ID and row["product"] in PRODUCT_NAMES
+    }
+    if product_details:
+        totals = records(
+            """
+            SELECT json_extract_string(try_cast(evidence_json AS JSON), '$.product') AS product,
+                   COUNT(DISTINCT event_id) AS mismatches
+            FROM alerts
+            WHERE asset_id = ? AND json_extract_string(try_cast(evidence_json AS JSON), '$.rule_id') = ?
+            GROUP BY 1
+            """,
+            [incidents[0]["asset_id"], PAYMENT_RULE_ID],
+        )
+        for row in totals:
+            if row["product"] in product_details:
+                product_details[row["product"]]["workspace_mismatches"] = row["mismatches"]
+    feed = getattr(app.state, "device_feed", None)
+    if product_details and feed and feed.status["state"] == "connected":
+        for product in feed.controls_for_incident(incident_id):
+            paused = feed.product_controls.get(product)
+            if product in product_details and paused is not None:
+                product_details[product]["sales"] = "paused" if paused else "enabled"
+    return suggest_mitigation(
+        settings.project_root, incidents[0], evidence, products=product_details,
+        can_pause_product=any(product.get("sales") == "enabled" for product in product_details.values()),
+    )
+
+
+@app.post("/api/incidents/{incident_id}/product-controls")
+def change_incident_product(incident_id: str, request: ProductControlRequest) -> dict[str, Any]:
+    feed = getattr(app.state, "device_feed", None)
+    if feed is None:
+        raise HTTPException(status_code=503, detail="Connect the GoGrab device feed first.")
+    try:
+        return feed.change_product(incident_id, request.product, request.operation)
+    except HTTPError as error:
+        raise HTTPException(status_code=502, detail="GoGrab rejected the product control.") from error
+    except OSError as error:
+        raise HTTPException(status_code=503, detail="Could not confirm the product control with GoGrab.") from error
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
 
 
 @app.get("/api/alerts")
@@ -284,8 +370,13 @@ def actions() -> list[dict[str, Any]]:
 def model_health() -> dict[str, Any]:
     runs = records("SELECT * FROM model_runs ORDER BY trained_at DESC LIMIT 20")
     metrics: dict[str, Any] | None = None
-    if runs and Path(settings.metrics_path).exists():
-        metrics = json.loads(Path(settings.metrics_path).read_text(encoding="utf-8"))
+    if Path(settings.model_path).is_file():
+        try:
+            saved_metrics = json.loads(Path(settings.metrics_path).read_text(encoding="utf-8"))
+            if isinstance(saved_metrics, dict):
+                metrics = saved_metrics
+        except (OSError, ValueError):
+            pass
     return {
         "metrics": metrics,
         "runs": runs,

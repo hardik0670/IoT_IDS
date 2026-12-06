@@ -16,9 +16,11 @@ dependencies = [
   "pandas>=2.2,<3",
   "plotly>=5.24,<7",
   "pyarrow>=17,<23",
+  "python-dotenv>=1,<2",
   "PyYAML>=6,<7",
   "scikit-learn>=1.5,<2",
   "streamlit>=1.39,<2",
+  "tzdata>=2024.1",
   "python-multipart>=0.0.12,<1",
   "uvicorn[standard]>=0.32,<1",
 ]

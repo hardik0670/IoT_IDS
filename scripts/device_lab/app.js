@@ -4,6 +4,9 @@ const connection = document.getElementById('connection')
 const result = document.getElementById('action-result')
 const logList = document.getElementById('logs')
 const allLogs = document.getElementById('all-logs')
+const pay = document.getElementById('pay')
+const controls = document.querySelectorAll('[data-action]')
+const legacyCreditEvents = new Set(['credit_added', 'credit_refunded', 'purchase_denied'])
 const text = (id, value) => { document.getElementById(id).textContent = value }
 let active = 'gograb'
 let snapshot
@@ -12,7 +15,11 @@ let lastJournal = ''
 
 function renderJournal() {
   const device = snapshot.device_ids[active]
-  const entries = snapshot.logs.filter((entry) => allLogs.checked || entry.device_id === device)
+  const entries = snapshot.logs.filter((entry) => {
+    const legacyCredit = legacyCreditEvents.has(entry.event_type) ||
+      (entry.event_type === 'payment_status_checked' && entry.message.includes('credit available'))
+    return !legacyCredit && (allLogs.checked || entry.device_id === device)
+  })
   const signature = entries.map((entry) => entry.record_id).join(':')
   text('device-id', allLogs.checked ? 'All devices' : device)
   if (signature === lastJournal && logList.childElementCount) return
@@ -45,13 +52,14 @@ function renderJournal() {
 
 function render() {
   const { gograb, coffee, home } = snapshot.states
-  text('credit', `₹${gograb.credit}`)
-  text('selected-slot', `SLOT ${gograb.selected}`)
+  const { checkout } = snapshot
+  text('selected-product', checkout.product)
+  pay.textContent = checkout.available ? `Pay ₹${checkout.amount_inr}` : 'Out of stock'
+  pay.dataset.value = checkout.id
   text('pickup', gograb.dispensed || 'Tray empty')
   for (const button of document.querySelectorAll('.product')) {
     const slot = button.dataset.value
     button.setAttribute('aria-pressed', String(gograb.selected === slot))
-    button.querySelector('[data-stock]').textContent = `${gograb.stock[slot]} in stock`
   }
   text('recipe', coffee.recipe)
   text('water-reading', `${coffee.water} ml`)
@@ -71,9 +79,15 @@ function render() {
     const enabled = snapshot.automatic_logs[button.closest('.station').id]
     button.textContent = enabled ? 'Stop automatic logs' : 'Start automatic logs'
     button.dataset.value = enabled ? 'off' : 'on'
-    button.disabled = busy
   }
+  updateControls()
   renderJournal()
+}
+
+function updateControls() {
+  for (const control of controls) {
+    control.disabled = busy || !snapshot || (control === pay && !snapshot.checkout.available)
+  }
 }
 
 function connectionStatus(online) {
@@ -90,9 +104,9 @@ async function refresh() {
 }
 
 async function requestAction(button) {
-  if (busy) return
+  if (busy || !snapshot) return
   busy = true
-  document.querySelectorAll('[data-action]').forEach((control) => { control.disabled = true })
+  updateControls()
   try {
     const action = button.dataset.action
     const device = active
@@ -112,7 +126,7 @@ async function requestAction(button) {
     connectionStatus(false)
   } finally {
     busy = false
-    document.querySelectorAll('[data-action]').forEach((control) => { control.disabled = false })
+    updateControls()
   }
 }
 
@@ -125,7 +139,7 @@ for (const tab of tabs) {
     if (snapshot) renderJournal()
   })
 }
-document.querySelectorAll('[data-action]').forEach((button) => {
+controls.forEach((button) => {
   button.addEventListener('click', () => requestAction(button))
 })
 allLogs.addEventListener('change', () => { if (snapshot) renderJournal() })

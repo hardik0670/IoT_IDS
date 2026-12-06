@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -112,17 +114,34 @@ def test_live_actions_stream_to_ids_and_resume_after_restart(tmp_path: Path) -> 
                     return response.status, json.load(response)
 
             assert act("gograb", "select", "A2")[0] == 200
-            assert act("gograb", "purchase")[0] == 402
-            assert act("gograb", "pay", "50")[0] == 200
-            _, purchase = act("gograb", "purchase")
-            assert purchase["state"]["credit"] == 15
-            assert purchase["state"]["stock"]["A2"] == 5
+            normal = journal.snapshot()["checkout"]
+            assert normal["amount_inr"] == 35
+            status, purchase = act("gograb", "pay", normal["id"])
+            assert status == 200
+            assert purchase["event"]["event_type"] == "product_dispensed"
+            assert act("gograb", "pay", normal["id"])[0] == 409
+            assert journal.snapshot()["states"]["gograb"]["stock"]["A2"] == 5
             assert act("coffee", "brew")[0] == 200
             assert act("home", "light")[1]["state"]["light"] is True
-            assert feed.collect().endswith(":9")
+            assert feed.collect().endswith(":8")
             assert database.scalar("SELECT COUNT(*) FROM alerts") == 0
 
-            assert act("gograb", "change_price")[0] == 403
+            assert act("gograb", "select", "A1")[0] == 200
+            before_stage = journal.snapshot()["checkout"]
+            assert before_stage["amount_inr"] == 20
+            subprocess.run(
+                [sys.executable, str(PROJECT / "scripts/device_lab/server.py"),
+                 "--db", str(device_path), "--stage-zero-price-water"],
+                check=True,
+            )
+            assert feed.collect().endswith(":9")
+            assert database.scalar("SELECT COUNT(*) FROM alerts") == 0
+            staged = journal.snapshot()["checkout"]
+            assert staged["amount_inr"] == 0
+            assert act("gograb", "pay", before_stage["id"])[0] == 409
+            assert act("gograb", "pay", staged["id"])[1]["event"]["message"] == "Dispensed Water Bottle."
+            assert journal.snapshot()["checkout"]["amount_inr"] == 20
+            assert journal.snapshot()["states"]["gograb"]["stock"]["A1"] == 5
             assert act("coffee", "heater_override")[0] == 403
             assert act("home", "guest_unlock")[0] == 403
             with ThreadPoolExecutor(max_workers=5) as pool:
@@ -131,20 +150,87 @@ def test_live_actions_stream_to_ids_and_resume_after_restart(tmp_path: Path) -> 
                     pool.submit(database.scalar, "SELECT COUNT(*) FROM events")
                     for _ in range(16)
                 ]
-                assert batch.result().endswith(":12")
-                assert all(read.result() in {9, 12} for read in reads)
+                assert batch.result().endswith(":13")
+                assert all(read.result() in {9, 13} for read in reads)
             assert database.scalar("SELECT COUNT(*) FROM alerts") == 3
             assert database.scalar("SELECT COUNT(*) FROM incidents") == 3
-            assert database.scalar("SELECT COUNT(*) FROM events") == 12
+            assert database.scalar("SELECT COUNT(*) FROM events") == 13
             assert database.scalar("SELECT COUNT(*) FROM model_runs") == 0
+            assert database.scalar(
+                "SELECT COUNT(*) FROM incidents WHERE title = 'Vending payment mismatch on gograb-01'"
+            ) == 1
+            evidence = json.loads(database.scalar(
+                "SELECT evidence_json FROM alerts WHERE detector_name = 'Vending payment mismatch'"
+            ))
+            assert evidence == {
+                "rule_id": "IOT-DEV-006", "product": "Water Bottle",
+                "expected_amount_inr": 20, "received_amount_inr": 0,
+            }
 
             restarted_feed = DeviceFeed(settings, base, TOKEN)
             assert restarted_feed.collect() == feed.collect()
-            assert database.scalar("SELECT COUNT(*) FROM events") == 12
+            assert database.scalar("SELECT COUNT(*) FROM events") == 13
             reopened_journal = Journal(device_path)
             assert reopened_journal.stream_id == journal.stream_id
             assert reopened_journal.snapshot()["states"]["gograb"]["stock"]["A2"] == 5
             assert reopened_journal.snapshot()["states"]["home"]["locked"] is True
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_product_containment_survives_restart_and_restore_resets_the_count(tmp_path: Path) -> None:
+    journal = Journal(tmp_path / "device.sqlite3")
+    settings = Settings(project_root=tmp_path / "ids", device_rules_path=RULES)
+    database = Database(settings.database_path)
+    database.initialize()
+    with device_lab.DeviceServer(("127.0.0.1", 0), journal, TOKEN) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            feed = DeviceFeed(settings, base, TOKEN)
+
+            unauthorized = Request(f"{base}/api/product-controls", data=b"{}", method="POST")
+            with pytest.raises(HTTPError, match="401"):
+                urlopen(unauthorized, timeout=3)
+
+            def mismatch() -> None:
+                journal.stage_zero_price_water()
+                checkout = journal.snapshot()["checkout"]
+                assert checkout["amount_inr"] == 0
+                assert journal.act("gograb", "pay", checkout["id"], "127.0.0.1")[0] == 200
+                feed.collect()
+
+            mismatch()
+            incident = database.scalar("SELECT incident_id FROM incidents LIMIT 1")
+            assert feed.product_controls["Water Bottle"] is False
+            feed.status["state"] = "connected"
+            with pytest.raises(ValueError, match="no payment mismatch"):
+                feed.change_product(incident, "Chocolate", "pause")
+            assert feed.change_product(incident, "Water Bottle", "pause")["paused"] is True
+            held = journal.snapshot()
+            assert held["states"]["gograb"]["stock"]["A1"] == 5
+            assert journal.act("gograb", "pay", held["checkout"]["id"], "127.0.0.1")[0] == 409
+            assert feed.change_product(incident, "Water Bottle", "restore")["paused"] is False
+
+            mismatch()
+            feed.collect()
+            assert feed.product_controls["Water Bottle"] is False
+            mismatch()
+            assert feed.product_controls["Water Bottle"] is True
+            assert all(not paused for product, paused in feed.product_controls.items() if product != "Water Bottle")
+            assert Journal(journal.path).snapshot()["checkout"]["available"] is False
+            feed.collect()
+            assert database.scalar("SELECT COUNT(*) FROM actions WHERE mode = 'enforced'") == 3
+            assert database.scalar("SELECT COUNT(*) FROM actions WHERE actor = 'Automatic payment policy'") == 1
+
+            journal.restock_water()
+            assert journal.snapshot()["checkout"]["available"] is False
+            assert feed.change_product(incident, "Water Bottle", "restore")["paused"] is False
+            assert journal.snapshot()["checkout"]["available"] is True
+            feed.collect()
+            assert database.scalar("SELECT COUNT(*) FROM actions WHERE mode = 'enforced'") == 4
         finally:
             server.shutdown()
             thread.join()

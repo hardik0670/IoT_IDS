@@ -33,7 +33,11 @@ export function HealthView({ data = {}, onOpenIngest }) {
       <div className="view-header">
         <div className="view-title-wrap">
           <h1 className="view-title">Detection health</h1>
-          <p className="view-subtitle">Review model performance, training runs, and detector coverage.</p>
+          <p className="view-subtitle">
+            {data.metrics
+              ? 'Saved network-flow evaluation and detector coverage for this workspace.'
+              : 'Model metrics appear after a network-flow evaluation is saved.'}
+          </p>
         </div>
 
         <div className="view-header-stats">
@@ -53,7 +57,7 @@ export function HealthView({ data = {}, onOpenIngest }) {
             <span className="stat-num">
               {runs.length}
             </span>
-            <span className="stat-sub">Training runs</span>
+            <span className="stat-sub">Workspace training runs</span>
           </div>
         </div>
       </div>

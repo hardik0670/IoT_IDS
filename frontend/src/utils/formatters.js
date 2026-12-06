@@ -1,6 +1,9 @@
 export const human = (key = '') =>
   key.replaceAll('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 
+export const formatResponseReason = (reason) =>
+  (reason ?? '').replace(/^Analyst approved Gemini-suggested simulation \[/, 'Analyst approved AI-suggested simulation [')
+
 export const compact = (value = 0) =>
   new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(Number(value) || 0)
 

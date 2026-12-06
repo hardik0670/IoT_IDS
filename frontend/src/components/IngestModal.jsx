@@ -120,7 +120,7 @@ export function IngestModal({ isOpen, onClose, onRefreshData }) {
 
         <div className="modal-footer">
           <span className="sim-mode-tag">
-            Responses are simulated.
+            Network responses are simulated.
           </span>
           <button className="btn btn-secondary" onClick={onClose}>
             Close

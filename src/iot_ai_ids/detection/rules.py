@@ -39,6 +39,8 @@ class RuleEngine:
                 alerts.extend(self._event_alerts(working, rule))
             elif rule["type"] == "aggregate":
                 alerts.extend(self._aggregate_alerts(working, rule))
+            elif rule["type"] == "payment":
+                alerts.extend(self._payment_alerts(working, rule))
             else:
                 raise ValueError(f"Unsupported rule type: {rule['type']}")
         return pd.DataFrame(alerts)
@@ -60,6 +62,32 @@ class RuleEngine:
                 "values": rule.get("values"),
             }
             output.append(self._alert_record(row, rule, observed, evidence))
+        return output
+
+    def _payment_alerts(self, events: pd.DataFrame, rule: dict[str, Any]) -> list[dict[str, Any]]:
+        if not {"product", "received_amount_inr", "expected_amount_inr"}.issubset(events):
+            return []
+        received = events["received_amount_inr"]
+        expected = events["expected_amount_inr"]
+        matched = (
+            events["event_type"].eq("payment_received") & received.ge(0) & expected.ge(0)
+            & received.ne(expected)
+        )
+        output = []
+        for row in events.loc[matched].itertuples(index=False):
+            actual = int(row.received_amount_inr)
+            price = int(row.expected_amount_inr)
+            product = row.product if isinstance(row.product, str) else "Vending purchase"
+            evidence = {
+                "rule_id": rule["id"],
+                "product": product,
+                "expected_amount_inr": price,
+                "received_amount_inr": actual,
+            }
+            output.append(self._alert_record(
+                row, rule, actual, evidence,
+                explanation=f"{product} expected ₹{price} and received ₹{actual}.",
+            ))
         return output
 
     def _aggregate_alerts(self, events: pd.DataFrame, rule: dict[str, Any]) -> list[dict[str, Any]]:
@@ -105,6 +133,8 @@ class RuleEngine:
         rule: dict[str, Any],
         observed: object,
         evidence: dict[str, Any],
+        *,
+        explanation: str | None = None,
     ) -> dict[str, Any]:
         threshold = float(rule.get("threshold", 1) or 1)
         if isinstance(observed, (int, float)) and rule["operator"] == "greater_than":
@@ -123,7 +153,7 @@ class RuleEngine:
             "severity": rule["severity"],
             "confidence": round(confidence, 4),
             "risk_score": round(SEVERITY_SCORES.get(rule["severity"], 0.5) * 25, 2),
-            "explanation": f"{rule['description']} Observed {observed} for {rule['metric']}.",
+            "explanation": explanation or f"{rule['description']} Observed {observed} for {rule['metric']}.",
             "status": "new",
             "evidence_json": evidence,
             "rule_score": SEVERITY_SCORES.get(rule["severity"], 0.5),

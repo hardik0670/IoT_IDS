@@ -14,7 +14,7 @@ import {
 } from '../components/Icons'
 import { Badge } from '../components/Badge'
 import { Pagination } from '../components/Pagination'
-import { time, shortId, formatNumber } from '../utils/formatters'
+import { formatResponseReason, time, shortId, formatNumber } from '../utils/formatters'
 
 export function ActionsView({ actions = [], onSelectIncident }) {
   const [search, setSearch] = useState('')
@@ -42,7 +42,7 @@ export function ActionsView({ actions = [], onSelectIncident }) {
         const matchesType = act.action_type?.toLowerCase().includes(q)
         const matchesInc = act.incident?.toLowerCase().includes(q)
         const matchesActor = act.actor?.toLowerCase().includes(q)
-        const matchesReason = act.reason?.toLowerCase().includes(q)
+        const matchesReason = formatResponseReason(act.reason).toLowerCase().includes(q)
         const matchesId = act.action_id?.toLowerCase().includes(q)
         if (!matchesType && !matchesInc && !matchesActor && !matchesReason && !matchesId) {
           return false
@@ -71,7 +71,7 @@ export function ActionsView({ actions = [], onSelectIncident }) {
       <div className="view-header">
         <div className="view-title-wrap">
           <h1 className="view-title">Response log</h1>
-          <p className="view-subtitle">Review the history of simulated responses and their outcomes.</p>
+          <p className="view-subtitle">Review GoGrab controls and simulated responses.</p>
         </div>
 
         <div className="view-header-stats">
@@ -80,8 +80,8 @@ export function ActionsView({ actions = [], onSelectIncident }) {
             <span className="stat-sub">Actions executed</span>
           </div>
           <div className="header-stat-box">
-            <span className="stat-num text-healthy">100% SIMULATED</span>
-            <span className="stat-sub">Non-destructive</span>
+            <span className="stat-num text-healthy">{formatNumber(actions.filter((action) => action.mode === 'enforced').length)}</span>
+            <span className="stat-sub">Device controls enforced</span>
           </div>
           <div className="header-stat-box">
             <span className="stat-num text-info">Immutable</span>
@@ -164,7 +164,7 @@ export function ActionsView({ actions = [], onSelectIncident }) {
             <FileText size={28} className="text-muted" />
             <h3>No mitigation actions recorded yet</h3>
             <p>
-              When analysts approve simulated responses (device isolation, network restriction, or IP blocking) from the Incident Queue, they are permanently audited here.
+              This log shows enforced GoGrab controls and simulated incident responses.
             </p>
           </div>
         ) : (
@@ -221,8 +221,8 @@ export function ActionsView({ actions = [], onSelectIncident }) {
                     </td>
 
                     <td>
-                      <span className="reason-text text-secondary" title={act.reason}>
-                        "{act.reason}"
+                      <span className="reason-text text-secondary" title={formatResponseReason(act.reason)}>
+                        "{formatResponseReason(act.reason)}"
                       </span>
                     </td>
 

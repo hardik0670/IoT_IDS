@@ -110,7 +110,9 @@ export default function App() {
         if (!done) {
           setDeviceFeed((previous) => (
             previous.state === status.state && previous.revision === status.revision
-              && previous.detail === status.detail ? previous : status
+              && previous.detail === status.detail
+              && JSON.stringify(previous.product_controls) === JSON.stringify(status.product_controls)
+              ? previous : status
           ))
         }
       } catch {
@@ -281,7 +283,9 @@ export default function App() {
       {/* Slide-in Investigation Drawer */}
       {selectedIncident && (
         <IncidentDrawer
+          key={selectedIncident}
           id={selectedIncident}
+          deviceFeed={deviceFeed}
           onClose={() => setSelectedIncident(null)}
           onRefresh={loadActivePageData}
         />

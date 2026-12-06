@@ -14,6 +14,7 @@ from .base import BaseConnector, ConnectorHealth
 DEVICE_LOG_SUFFIXES = {".jsonl", ".ndjson"}
 REQUIRED_FIELDS = ("timestamp", "device_id", "event_type")
 OPTIONAL_FIELDS = ("record_id", "src_ip", "message", "origin")
+PAYMENT_FIELDS = ("expected_amount_inr", "received_amount_inr")
 
 
 class DeviceLogConnector(BaseConnector):
@@ -43,7 +44,7 @@ class DeviceLogConnector(BaseConnector):
         return pd.DataFrame(records)
 
 
-def _parse_record(line: str, number: int) -> dict[str, str]:
+def _parse_record(line: str, number: int) -> dict[str, str | int]:
     try:
         value = json.loads(line)
     except ValueError as error:
@@ -57,11 +58,11 @@ def parse_device_records(records: Iterable[object]) -> pd.DataFrame:
     )
 
 
-def _validate_record(value: object, number: int) -> dict[str, str]:
+def _validate_record(value: object, number: int) -> dict[str, str | int]:
     try:
         if not isinstance(value, dict):
             raise TypeError("expected a JSON object")
-        record = {}
+        record: dict[str, str | int] = {}
         for field in (*REQUIRED_FIELDS, *OPTIONAL_FIELDS):
             text = value.get(field)
             if field in OPTIONAL_FIELDS and (text is None or text == ""):
@@ -82,6 +83,17 @@ def _validate_record(value: object, number: int) -> dict[str, str]:
             record["timestamp"],
             record.get("record_id") or json.dumps(record, sort_keys=True),
         )
+        if record["event_type"] == "payment_received":
+            product = value.get("product")
+            if isinstance(product, str) and product.strip():
+                record["product"] = product.strip()
+            for field in PAYMENT_FIELDS:
+                amount = value.get(field)
+                if amount is None:
+                    continue
+                if type(amount) is not int or not 0 <= amount <= 2**31 - 1:
+                    raise ValueError(f"{field} must be a nonnegative whole-rupee amount")
+                record[field] = amount
         return record
     except (TypeError, ValueError, OverflowError) as error:
         raise ValueError(f"Device log line {number}: {error}") from error

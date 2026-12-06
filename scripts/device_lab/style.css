@@ -132,10 +132,7 @@ button:disabled { cursor: wait; }
 .chips .pack { height: 50px; width: 45px; border-radius: 2px 2px 6px 6px; clip-path: polygon(0 0, 100% 0, 95% 50%, 100% 100%, 0 100%, 6% 50%); }
 .chocolate { --pack-color: #df88ee; }
 .chocolate .pack { height: 46px; width: 31px; transform: rotate(9deg); border-radius: 2px; }
-.product-tag { font-size: .73rem; color: #dfdfe5; }
-.product-tag b { color: var(--accent); }
-.product-tag strong { color: #fff; white-space: nowrap; }
-.product small { color: var(--dim); font-size: .65rem; }
+.product-tag { font-size: .82rem; font-weight: 700; color: #dfdfe5; }
 .payment, .coffee-controls { display: grid; align-content: start; gap: 8px; }
 .lcd {
   display: grid;
@@ -150,9 +147,11 @@ button:disabled { cursor: wait; }
 }
 .lcd strong { font: 700 clamp(1.2rem, 3vw, 1.8rem)/1.15 ui-monospace, monospace; text-transform: capitalize; }
 .control-label { color: #d6d0ce; }
-.coin-buttons, .recipe-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
-.coin-buttons button, .recipe-buttons button { padding: .45rem .15rem; font-size: .75rem; }
+.recipe-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.recipe-buttons button { padding: .45rem .15rem; font-size: .75rem; }
 .primary { background: linear-gradient(#ffb580, #f68d56); color: #281608; border-color: #ffb58a; font-weight: 800; }
+#pay { min-height: 48px; }
+#pay:disabled { opacity: .6; }
 .pickup { display: flex; gap: 12px; justify-content: center; align-items: center; margin-top: 13px; min-height: 44px; padding: 6px; border-radius: 8px; border: 1px solid #47424a; background: #111217; color: #cbc8ce; box-shadow: inset 0 2px 10px #030407; }
 .pickup span { color: var(--dim); }
 .scenario { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 15px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #1c1b21; }

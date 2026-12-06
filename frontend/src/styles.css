@@ -1672,6 +1672,34 @@ button.kpi-card:hover {
   margin-bottom: 12px;
 }
 
+.mitigation-suggestion {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 12px;
+}
+
+.mitigation-suggestion p {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.mitigation-explanation {
+  white-space: pre-line;
+  line-height: 1.55;
+}
+
+.product-response-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .response-reason-input-wrap {
   margin-bottom: 12px;
 }

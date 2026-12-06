@@ -81,11 +81,11 @@ export function Sidebar({ currentPage, onSelectPage, metrics, isCollapsed, onTog
       </nav>
 
       <div className="sidebar-footer">
-        <div className="workspace-note" title="Local workspace. Responses are simulated.">
+        <div className="workspace-note" title="Local workspace. Network responses are simulated.">
           <Lock size={15} />
           <div>
             <strong>Local workspace</strong>
-            <span>Responses are simulated</span>
+            <span>Network responses are simulated</span>
           </div>
         </div>
         <button

@@ -268,6 +268,8 @@ export function EventsView({ events = [], source, onChangeSource, isLive = true,
                       <td colSpan={8}>
                         <span className="service-tag font-mono">{ev.event_type}</span>
                         {ev.origin === 'simulator_auto' && <span> · Automatic simulator log</span>}
+                        {ev.origin === 'simulator_scenario' && <span> · Simulator scenario</span>}
+                        {ev.origin === 'device_control' && <span> · Device control</span>}
                         {ev.message && <span> {ev.message}</span>}
                       </td>
                     ) : (
