@@ -283,7 +283,7 @@ export function IncidentsView({ incidents = [], onOpenIncident, initialSearch = 
                     </td>
 
                     <td>
-                      <div className="asset-tag font-mono">{inc.asset_name || 'unsw-device'}</div>
+                      <div className="asset-tag font-mono">{inc.asset_name || inc.asset_id || 'Unknown asset'}</div>
                     </td>
 
                     <td>

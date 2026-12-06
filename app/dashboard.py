@@ -21,7 +21,6 @@ from iot_ai_ids.config import get_settings
 from iot_ai_ids.detection.botnet import load_botnet_bundle, scan_botnet_frame
 from iot_ai_ids.pipeline import run_pipeline
 from iot_ai_ids.response import recommend_response, simulate_response
-from iot_ai_ids.sample_data import ensure_sample_dataset
 from iot_ai_ids.storage import Database
 
 st.set_page_config(
@@ -271,22 +270,7 @@ def system_header() -> None:
 
 
 def empty_state() -> None:
-    st.info(
-        "No events have been processed yet. Use **Build demo environment** in the sidebar "
-        "to generate sample IoT traffic, train the baseline models, and create incidents."
-    )
-
-
-def run_demo() -> None:
-    with st.spinner("Generating events, training detectors, and correlating incidents..."):
-        sample = ensure_sample_dataset(settings.sample_path)
-        result = run_pipeline(settings, sample, retrain=True)
-    st.session_state["last_pipeline_result"] = result.to_dict()
-    st.success(
-        f"Demo ready: {result.normalized_events:,} events, {result.total_alerts:,} alerts, "
-        f"and {result.incidents:,} incidents in {result.elapsed_seconds:.2f}s."
-    )
-    st.cache_data.clear()
+    st.info("No telemetry has been processed yet. Import a network capture to get started.")
 
 
 def sidebar() -> str:
@@ -305,7 +289,6 @@ def sidebar() -> str:
                 "Alert Queue",
                 "Event Explorer",
                 "Asset Inventory",
-                "Replay Lab",
                 "Botnet Detection",
                 "Detection Health",
                 "Response Log",
@@ -314,14 +297,6 @@ def sidebar() -> str:
         )
         st.divider()
         with st.expander("Data ingestion"):
-            if st.button(
-                "Build demo environment",
-                type="primary",
-                width="stretch",
-                icon=":material/database:",
-            ):
-                run_demo()
-
             uploaded = st.file_uploader("Import network CSV", type=["csv", "tsv"])
             retrain = st.checkbox("Retrain models", value=False)
             if uploaded and st.button(
@@ -927,58 +902,6 @@ def assets_page() -> None:
     )
 
 
-def replay_page() -> None:
-    page_header(
-        "Replay lab",
-        "Step through stored telemetry chronologically before attaching a live network sensor.",
-    )
-    events = query(
-        """
-        SELECT timestamp, device_id, src_ip, dst_ip, dst_port, protocol, service,
-               packets, bytes_out, ground_truth_label, ground_truth_attack_type
-        FROM events ORDER BY timestamp
-        """
-    )
-    if events.empty:
-        empty_state()
-        return
-    position = st.slider("Replay position", 1, len(events), min(150, len(events)), step=1)
-    window = st.select_slider("Visible event window", options=[25, 50, 100, 200], value=50)
-    visible = events.iloc[max(0, position - window) : position]
-    current = visible.iloc[-1]
-    cols = st.columns(4)
-    cols[0].metric("Replay event", f"{position:,}/{len(events):,}")
-    cols[1].metric("Current device", current["device_id"])
-    cols[2].metric("Destination", f"{current['dst_ip']}:{current['dst_port']}")
-    cols[3].metric("Evaluation label", str(current["ground_truth_label"]).upper())
-    timeline = visible.copy()
-    timeline["risk_marker"] = (
-        timeline["ground_truth_label"].map({"attack": 1, "benign": 0}).fillna(0)
-    )
-    chart = px.scatter(
-        timeline,
-        x="timestamp",
-        y="bytes_out",
-        color="ground_truth_label",
-        size="packets",
-        hover_data=["device_id", "dst_ip", "dst_port", "service", "ground_truth_attack_type"],
-        color_discrete_map={"benign": "#65c786", "attack": "#ff5d68", "unknown": "#8192a5"},
-        template="plotly_dark",
-    )
-    chart.update_layout(
-        height=390,
-        margin={"l": 10, "r": 10, "t": 15, "b": 10},
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        font={"family": "Segoe UI, Arial", "color": "#9aabba", "size": 11},
-        yaxis_title="Outbound bytes",
-    )
-    st.plotly_chart(chart, width="stretch")
-    st.dataframe(
-        visible.sort_values("timestamp", ascending=False), width="stretch", hide_index=True
-    )
-
-
 def botnet_detection_page() -> None:
     page_header(
         "IoT botnet detection",
@@ -1161,11 +1084,6 @@ def detection_health_page() -> None:
             f"{metrics['test_rows']:,} held-out records."
         )
 
-    st.warning(
-        "These results are generated from a deterministic demonstration dataset. They verify the software "
-        "pipeline, not real-world IDS effectiveness. Final claims must be regenerated using the selected "
-        "TON_IoT train/test data without feature leakage."
-    )
     type_metrics = metrics.get("attack_type", {})
     if type_metrics.get("available"):
         st.write(
@@ -1203,7 +1121,6 @@ PAGES = {
     "Alert Queue": alerts_page,
     "Event Explorer": events_page,
     "Asset Inventory": assets_page,
-    "Replay Lab": replay_page,
     "Botnet Detection": botnet_detection_page,
     "Detection Health": detection_health_page,
     "Response Log": response_log_page,

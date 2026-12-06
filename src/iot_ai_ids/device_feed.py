@@ -23,7 +23,9 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class DeviceFeed:
-    def __init__(self, settings: Settings, base_url: str, token: str) -> None:
+    def __init__(
+        self, settings: Settings, base_url: str, token: str, *, source_name: str = "Kali device lab"
+    ) -> None:
         url = urlsplit(base_url)
         if (
             url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
@@ -35,6 +37,7 @@ class DeviceFeed:
         self.database = Database(settings.database_path)
         self.endpoint = base_url.rstrip("/") + "/api/feed"
         self.token = token
+        self.source_name = source_name
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
         self.status: dict = {
             "state": "connecting", "revision": None, "last_seen": None, "detail": None
@@ -45,7 +48,10 @@ class DeviceFeed:
         url = os.environ.get("IOT_DEVICE_FEED_URL", "").strip()
         if not url:
             return None
-        return cls(settings, url, os.environ.get("IOT_DEVICE_FEED_TOKEN", ""))
+        return cls(
+            settings, url, os.environ.get("IOT_DEVICE_FEED_TOKEN", ""),
+            source_name=os.environ.get("IOT_DEVICE_FEED_SOURCE") or "Kali device lab",
+        )
 
     def collect(self) -> str:
         stream, cursor = self.database.device_feed_offset(self.endpoint)
@@ -75,7 +81,7 @@ class DeviceFeed:
             ingest_device_events(
                 self.settings,
                 parse_device_records(records),
-                source_name="Kali device lab",
+                source_name=self.source_name,
                 source_path=self.endpoint,
             )
         # Commit the offset after the IDS transaction. Replays use stable record IDs.

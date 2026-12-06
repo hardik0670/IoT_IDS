@@ -262,13 +262,13 @@ class Database:
                 "asset_name": latest["device_id"],
                 "asset_type": latest["device_id"].map(_infer_asset_type),
                 "manufacturer": "Unknown",
-                "model": "Dataset asset",
+                "model": "Unknown",
                 "firmware_version": "Unknown",
                 "ip_address": latest["src_ip"],
                 "mac_address": None,
-                "site": "Demo Lab",
-                "network_zone": "IoT VLAN",
-                "owner": "Project Lab",
+                "site": None,
+                "network_zone": None,
+                "owner": None,
                 "criticality": latest["device_id"].map(_infer_criticality),
                 "payment_enabled": latest["device_id"].str.contains(
                     "vending", case=False, na=False

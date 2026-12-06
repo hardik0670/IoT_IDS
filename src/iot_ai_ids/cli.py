@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .config import get_settings
+from .config import Settings, get_settings
 from .detection.botnet import load_botnet_bundle, scan_botnet_frame, train_n_baiot_directory
 from .domain import stable_id
 from .lab import run_lab
@@ -26,7 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
     sample.add_argument("--overwrite", action="store_true")
 
     demo = subparsers.add_parser(
-        "demo", help="Build the full sample dataset, model, alerts, and incidents"
+        "demo", help="Build sample telemetry and models in output/lab/baseline-demo"
     )
     demo.add_argument("--no-retrain", action="store_true")
 
@@ -88,6 +88,19 @@ def main(argv: list[str] | None = None) -> int:
         path = ensure_sample_dataset(settings.sample_path, overwrite=args.overwrite)
         print(f"Sample dataset ready: {path}")
         return 0
+    if args.command == "demo":
+        demo_settings = Settings(
+            project_root=settings.project_root / "output/lab/baseline-demo",
+            rules_path=settings.rules_path,
+            device_rules_path=settings.device_rules_path,
+        )
+        demo_settings.ensure_directories()
+        path = ensure_sample_dataset(settings.sample_path)
+        result = run_pipeline(
+            demo_settings, path, collection_mode="simulation", retrain=not args.no_retrain
+        )
+        print(json.dumps(result.to_dict(), indent=2))
+        return 0
     if args.command == "unsw-prepare":
         manifest = prepare_unsw_nb15(
             args.input,
@@ -104,11 +117,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "init":
         print(f"Initialized IoT AI IDS at {settings.project_root}")
-        return 0
-    if args.command == "demo":
-        path = ensure_sample_dataset(settings.sample_path)
-        result = run_pipeline(settings, path, retrain=not args.no_retrain)
-        print(json.dumps(result.to_dict(), indent=2))
         return 0
     if args.command == "run":
         result = run_pipeline(

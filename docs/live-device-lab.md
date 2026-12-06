@@ -1,42 +1,34 @@
 # Live device lab
 
-Run the device simulator on Kali Linux and the existing React/FastAPI IDS on Windows. Open the device console and the IDS in two browser windows. The simulator records device actions in SQLite, and the IDS collects new journal entries over HTTP about once per second. The dashboard refreshes when it sees a new collection batch.
+The simulator records device actions in SQLite, and the IDS collects new journal entries about once per second. The dashboard refreshes when it receives a new batch. Lab mode uses `data/device-simulation.duckdb` for simulator telemetry.
 
-## 1. Connect Windows and Kali
+## Run both locally
 
-Use a private VM link. With VirtualBox host-only networking, use the Kali address shown by `ip -br -4 addr`. For a NAT Network, add a TCP port-forward from Windows `127.0.0.1:8766` to the Kali NAT address on port `8766`. Use the Windows address for the desktop browser and IDS, and the Kali address for the server bind. [VirtualBox network documentation](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/networkingdetails.html)
+From the project folder, run `python run.py lab` on Windows or `python3 run.py lab` on Linux or Kali. The launcher builds the dashboard on first use and sets up the local feed automatically. Open the dashboard at `http://127.0.0.1:8000` and the device console at `http://127.0.0.1:8766`. Use `--port` or `--device-port` to change those ports.
 
-Copy the entire `scripts/device_lab` folder to the guest through a VirtualBox shared folder or another private transfer. The device server uses Python 3.11+ and the standard library.
+## Run the devices on Kali and the dashboard on another computer
 
-## 2. Start the devices on Kali
-
-From the copied device folder, enter a shared token of at least 16 ASCII characters without spaces. Bind to the Kali address on the lab network.
+Copy `scripts/device_lab` to Kali and open a terminal in that folder. The device server needs Python 3.11+ and uses the standard library. Use a private VM link and replace `KALI_LAB_IP` with the guest's address on that link. Enter a shared token of at least 16 ASCII characters without spaces.
 
 ```bash
 read -rs 'IOT_DEVICE_FEED_TOKEN?Feed token: '
 export IOT_DEVICE_FEED_TOKEN
-python3 server.py --host KALI_LAB_IP --db "$HOME/.local/share/virtual-iot-lab/journal.sqlite3"
+python3 server.py --host KALI_LAB_IP
 ```
 
-The `read -rs 'VARIABLE?prompt'` form is for Kali's default Zsh shell. In Bash use `read -rsp 'Feed token: ' IOT_DEVICE_FEED_TOKEN`. To run a preview entirely on Windows, omit `--host` and launch `python scripts/device_lab/server.py` from `Major` with the token set.
+The `read -rs 'VARIABLE?prompt'` form is for Kali's default Zsh shell. In Bash use `read -rsp 'Feed token: ' IOT_DEVICE_FEED_TOKEN`. The server keeps its journal in `device-journal.sqlite3` in the current folder. Use `--db` to reuse a journal at another path.
 
-## 3. Start the IDS on Windows
+On the dashboard computer, run this from the project folder and enter the same token when prompted. Use `python3` if that is your Python command.
 
-From `Major`, set the device URL and the same token, then start the normal dashboard. If the guest is available through a VirtualBox loopback forward, use `http://127.0.0.1:8766`. With host-only networking, use `http://KALI_LAB_IP:8766`.
-
-```powershell
-$env:IOT_DEVICE_FEED_URL = 'http://127.0.0.1:8766'
-$env:IOT_DEVICE_FEED_TOKEN = Read-Host 'Shared device feed token'
-.\scripts\run_dashboard.ps1
+```text
+python run.py lab --device-url http://KALI_LAB_IP:8766
 ```
 
-Open the device URL and `http://localhost:5173` side by side. Look for **Device feed connected** in the IDS header. In **Events**, select **Device logs** as the source. Open **Alerts** or **Incidents** to inspect the results.
+Use `http://127.0.0.1:8766` in `--device-url` if VirtualBox forwards that host port to the guest. Open the device URL and the dashboard side by side. Look for **Device feed connected** in the IDS header, then open **Events → Device logs**. The IDS retries dropped connections and resumes from its stored cursor.
 
-If another service is using port 8000, set `$env:IOT_IDS_BACKEND_PORT = '8011'` before starting the dashboard. If port 5173 is taken, set `$env:IOT_IDS_WEB_PORT = '5174'` and open `http://localhost:5174`.
+## Stream automatic logs
 
-When running two IDS instances, give the live dashboard its own DuckDB file by setting `$env:IOT_IDS_DATABASE_PATH = Join-Path (Get-Location) 'data/live-device-lab.duckdb'`. Kali's journal is replayed into the new database on its first connection.
-
-The live feed uses the existing rule-based detection path for device logs. Network flow inputs use the existing network detection and machine learning pipeline. A dropped connection is retried automatically, and the IDS resumes from its stored cursor. The device state and journal persist at the SQLite path passed with `--db`.
+In **GoGrab** or **Coffee Station**, click **Start automatic logs**. Each enabled machine generates a random heartbeat, status, or inventory/supply check every two to five seconds. The console and dashboard label these records as automatic simulator logs. The generator reads the machine's current state and creates routine telemetry without changing stock, credit, or supplies. Use **Stop automatic logs** to stop that device, or stop the server to stop both. The settings reset to off at server startup.
 
 ## Demonstration sequence
 

@@ -325,7 +325,7 @@ export function IncidentDrawer({ id, onClose, onRefresh }) {
                   <div className="context-grid">
                     <div className="context-field">
                       <span className="ctx-label">Target asset</span>
-                      <span className="ctx-value">{incident.asset_name || 'unsw-device'}</span>
+                      <span className="ctx-value">{incident.asset_name || incident.asset_id || 'Unknown asset'}</span>
                     </div>
                     <div className="context-field">
                       <span className="ctx-label">Device type</span>
@@ -351,7 +351,7 @@ export function IncidentDrawer({ id, onClose, onRefresh }) {
                     </div>
                     <div className="context-field">
                       <span className="ctx-label">Zone or site</span>
-                      <span className="ctx-value">{incident.site || 'Project Lab'}</span>
+                      <span className="ctx-value">{incident.site || 'Unknown'}</span>
                     </div>
                     <div className="context-field">
                       <span className="ctx-label">Related alerts</span>

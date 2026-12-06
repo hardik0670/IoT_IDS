@@ -1,0 +1,145 @@
+"""Start the IDS dashboard, optionally with the virtual device lab."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import venv
+from pathlib import Path
+from threading import Thread
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parent
+FRONTEND = ROOT / "frontend"
+LOCAL_HOST = "127.0.0.1"
+
+
+def port_number(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("Use a port number between 1 and 65535.")
+    return port
+
+
+def device_url(value: str) -> str:
+    url = urlsplit(value)
+    if (
+        url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
+        or url.path not in {"", "/"} or url.query or url.fragment
+    ):
+        raise argparse.ArgumentTypeError("Use a device server URL such as http://192.168.56.15:8766.")
+    try:
+        url.port
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    return value.rstrip("/")
+
+
+def prepare_backend() -> Path:
+    environment = ROOT / ".venv"
+    python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not python.is_file():
+        print("Creating the Python environment…", flush=True)
+        venv.create(environment, with_pip=True)
+    probe = subprocess.run(
+        [python, "-c", "import iot_ai_ids, duckdb, fastapi, multipart, pandas, sklearn, uvicorn"],
+        cwd=ROOT, capture_output=True,
+    )
+    if probe.returncode:
+        print("Installing the IDS backend…", flush=True)
+        subprocess.run([python, "-m", "pip", "install", "-e", "."], cwd=ROOT, check=True)
+    return python
+
+
+def prepare_frontend() -> None:
+    built_index = FRONTEND / "dist/index.html"
+    lockfile = FRONTEND / "package-lock.json"
+    inputs = [lockfile, FRONTEND / "index.html", FRONTEND / "vite.config.js"]
+    inputs.extend(path for path in (FRONTEND / "src").rglob("*") if path.is_file())
+    if (
+        built_index.is_file() and (FRONTEND / "dist/assets").is_dir()
+        and all(path.stat().st_mtime_ns <= built_index.stat().st_mtime_ns for path in inputs)
+    ):
+        return
+
+    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    if npm is None:
+        raise RuntimeError("Install Node.js 22.12+ and npm to build the dashboard.")
+    installed_lock = FRONTEND / "node_modules/.package-lock.json"
+    if not installed_lock.is_file() or installed_lock.stat().st_mtime_ns < lockfile.stat().st_mtime_ns:
+        print("Installing dashboard dependencies…", flush=True)
+        subprocess.run([npm, "ci"], cwd=FRONTEND, check=True)
+    subprocess.run([npm, "run", "build"], cwd=FRONTEND, check=True)
+
+
+def run_dashboard(python: Path, port: int, environment: dict[str, str]) -> int:
+    print(f"IDS dashboard: http://{LOCAL_HOST}:{port}/", flush=True)
+    return subprocess.run(
+        [python, "-m", "uvicorn", "iot_ai_ids.api:app", "--host", LOCAL_HOST, "--port", str(port)],
+        cwd=ROOT, env=environment,
+    ).returncode
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", nargs="?", choices=("dashboard", "lab"), default="dashboard")
+    parser.add_argument("--port", type=port_number, default=8000, help="Dashboard port")
+    parser.add_argument("--device-port", type=port_number, default=8766, help="Local device console port")
+    parser.add_argument("--device-url", type=device_url, help="Use a device console on a separate lab machine")
+    args = parser.parse_args()
+    if sys.version_info < (3, 11):
+        parser.error("Python 3.11 or newer is required.")
+    if args.mode != "lab" and args.device_url:
+        parser.error("Use lab mode with --device-url.")
+    if args.mode == "lab" and not args.device_url and args.port == args.device_port:
+        parser.error("Choose different ports for the dashboard and the device console.")
+
+    try:
+        environment = os.environ.copy()
+        if args.mode == "lab":
+            environment["IOT_IDS_DATABASE_PATH"] = str(ROOT / "data/device-simulation.duckdb")
+            environment["IOT_DEVICE_FEED_SOURCE"] = "Virtual device lab"
+            if args.device_url:
+                token = environment.get("IOT_DEVICE_FEED_TOKEN") or getpass.getpass("Device feed token: ")
+                if len(token) < 16 or not token.isascii() or any(char.isspace() for char in token):
+                    parser.error("Use the device server's ASCII token of at least 16 characters.")
+                environment["IOT_DEVICE_FEED_TOKEN"] = token
+                environment["IOT_DEVICE_FEED_URL"] = args.device_url
+
+        python = prepare_backend()
+        prepare_frontend()
+        if args.mode == "dashboard" or args.device_url:
+            return run_dashboard(python, args.port, environment)
+
+        from scripts.device_lab.server import DeviceServer, Journal
+
+        journal = Journal(ROOT / "data/raw/device-simulation.sqlite3")
+        token = secrets.token_urlsafe(32)
+        with DeviceServer((LOCAL_HOST, args.device_port), journal, token) as server:
+            url = f"http://{LOCAL_HOST}:{server.server_port}"
+            environment["IOT_DEVICE_FEED_URL"] = url
+            environment["IOT_DEVICE_FEED_TOKEN"] = token
+            print(f"Virtual device console: {url}/", flush=True)
+            thread = Thread(target=server.serve_forever, name="device-lab")
+            thread.start()
+            try:
+                return run_dashboard(python, args.port, environment)
+            finally:
+                server.shutdown()
+                thread.join()
+    except KeyboardInterrupt:
+        return 0
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Could not start IoT AI IDS: {error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

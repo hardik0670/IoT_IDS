@@ -6,16 +6,12 @@ import {
   X,
   AlertTriangle,
   Cpu,
-  Layers,
-  Database,
-  ArrowUpRight,
-  RefreshCw,
 } from '../components/Icons'
 import { Badge, StatusBadge } from '../components/Badge'
 import { Pagination } from '../components/Pagination'
 import { time, formatNumber } from '../utils/formatters'
 
-export function BotnetView({ detections = [], onOpenIngest }) {
+export function BotnetView({ detections = [] }) {
   const [search, setSearch] = useState('')
   const [familyFilter, setFamilyFilter] = useState('all')
   const [currentPage, setCurrentPage] = useState(1)
@@ -181,20 +177,10 @@ export function BotnetView({ detections = [], onOpenIngest }) {
         {filtered.length === 0 ? (
           <div className="table-empty-state">
             <Shield size={32} className="text-info" />
-            <h3>No stored N-BaIoT botnet scan records in current database</h3>
-            <p>
-              The current active telemetry dataset is loaded from the UNSW-NB15 flow suite. You can import N-BaIoT captures or trigger a botnet evaluation pipeline using the ingestion module.
-            </p>
-            <div className="empty-actions-row">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={onOpenIngest}
-              >
-                <Database size={13} />
-                <span>Open Ingestion &amp; Demo Sandbox</span>
-              </button>
-            </div>
+            <h3>{detections.length ? 'No detections match these filters' : 'No botnet detections recorded'}</h3>
+            {!detections.length && (
+              <p>Analyze a captured N-BaIoT-compatible feature CSV with the <code>botnet-scan</code> command to populate this view.</p>
+            )}
           </div>
         ) : (
           <div className="table-responsive">

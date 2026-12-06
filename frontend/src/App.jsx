@@ -225,7 +225,6 @@ export default function App() {
         return (
           <BotnetView
             detections={Array.isArray(data) ? data : []}
-            onOpenIngest={() => setIsIngestModalOpen(true)}
           />
         )
       case 'model-health':
@@ -298,7 +297,7 @@ export default function App() {
         onSelectIncident={(id) => setSelectedIncident(id)}
       />
 
-      {/* Telemetry Ingestion / Demo Modal */}
+      {/* Telemetry Ingestion Modal */}
       <IngestModal
         isOpen={isIngestModalOpen}
         onClose={() => setIsIngestModalOpen(false)}

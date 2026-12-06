@@ -27,7 +27,7 @@ function renderJournal() {
     time.dateTime = event.timestamp
     time.textContent = new Date(event.timestamp).toLocaleTimeString()
     badge.className = event.outcome
-    badge.textContent = event.outcome
+    badge.textContent = event.origin === 'simulator_auto' ? 'automatic simulator' : event.outcome
     details.append(time, badge)
     const type = document.createElement('strong')
     type.textContent = allLogs.checked ? `${event.device_id} · ${event.event_type}` : event.event_type
@@ -67,6 +67,12 @@ function render() {
   text('temp-reading', `${home.temperature}°C`)
   document.getElementById('lamp').classList.toggle('lit', home.light)
   document.getElementById('lock-icon').classList.toggle('open', !home.locked)
+  for (const button of document.querySelectorAll('[data-action="automatic_logs"]')) {
+    const enabled = snapshot.automatic_logs[button.closest('.station').id]
+    button.textContent = enabled ? 'Stop automatic logs' : 'Start automatic logs'
+    button.dataset.value = enabled ? 'off' : 'on'
+    button.disabled = busy
+  }
   renderJournal()
 }
 
@@ -97,7 +103,7 @@ async function requestAction(button) {
       body: JSON.stringify({ device, action, value }),
     })
     const payload = await response.json()
-    result.textContent = payload.event?.message || payload.error || 'No device response.'
+    result.textContent = payload.event?.message || payload.message || payload.error || 'No device response.'
     result.classList.toggle('denied', !response.ok)
     await refresh()
   } catch {

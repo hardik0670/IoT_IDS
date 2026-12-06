@@ -13,11 +13,70 @@ import pytest
 from iot_ai_ids.config import Settings
 from iot_ai_ids.device_feed import DeviceFeed
 from iot_ai_ids.storage import Database
+from scripts.device_lab import server as device_lab
 from scripts.device_lab.server import Journal, make_handler
 
 PROJECT = Path(__file__).resolve().parents[1]
 RULES = PROJECT / "rules/device_log_rules.yml"
 TOKEN = "test-device-feed-token"
+
+
+def test_automatic_logs_repeat_until_stopped_and_keep_simulator_origin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 100.0
+    monkeypatch.setattr(device_lab, "monotonic", lambda: now)
+    journal = Journal(tmp_path / "devices.sqlite3")
+    settings = Settings(project_root=tmp_path / "ids", device_rules_path=RULES)
+    database = Database(settings.database_path)
+    database.initialize()
+
+    with device_lab.DeviceServer(("127.0.0.1", 0), journal, TOKEN) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+
+            def set_automatic(name: str, value: str) -> None:
+                request = Request(
+                    f"{base}/api/action",
+                    data=json.dumps({
+                        "device": name, "action": "automatic_logs", "value": value,
+                    }).encode(),
+                    headers={"Content-Type": "application/json"},
+                )
+                with urlopen(request, timeout=3) as response:
+                    assert response.status == 200
+
+            original_states = journal.snapshot()["states"]
+            assert journal.snapshot()["automatic_logs"] == {"gograb": False, "coffee": False}
+            set_automatic("gograb", "on")
+            set_automatic("coffee", "on")
+            journal.emit_automatic_logs()
+            assert journal.feed("", 0)["next_cursor"] == 5
+            now += 6
+            journal.emit_automatic_logs()
+            assert journal.feed("", 0)["next_cursor"] == 7
+
+            set_automatic("gograb", "off")
+            now += 6
+            journal.emit_automatic_logs()
+            assert journal.feed("", 0)["events"][-1]["device_id"] == "coffee-station-01"
+            set_automatic("coffee", "off")
+            now += 6
+            journal.emit_automatic_logs()
+            assert journal.feed("", 0)["next_cursor"] == 8
+            assert journal.snapshot()["states"] == original_states
+
+            DeviceFeed(settings, base, TOKEN).collect()
+            assert database.scalar(
+                "SELECT COUNT(*) FROM events WHERE json_extract_string(raw_json, '$.origin') = ?",
+                ["simulator_auto"],
+            ) == 5
+            assert database.scalar("SELECT COUNT(*) FROM alerts") == 0
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def test_live_actions_stream_to_ids_and_resume_after_restart(tmp_path: Path) -> None:

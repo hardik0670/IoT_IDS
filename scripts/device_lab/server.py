@@ -5,13 +5,17 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import logging
 import os
+import random
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -24,6 +28,7 @@ PRODUCTS = (
     {"slot": "B2", "name": "Chocolate", "price": 40},
 )
 RECIPES = {"espresso": (60, 9), "americano": (150, 9), "double espresso": (120, 18)}
+AUTOMATIC_DEVICES = ("gograb", "coffee")
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -99,6 +104,8 @@ ACTIONS = {"gograb": vending_action, "coffee": coffee_action, "home": home_actio
 class Journal:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.automatic_logs: dict[str, float] = {}
+        self.automatic_lock = Lock()
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
             db.executescript("""
@@ -125,7 +132,7 @@ class Journal:
         return sqlite3.connect(self.path, timeout=5)
 
     @staticmethod
-    def record(db, name, event_type, message, status, src_ip=None):
+    def record(db, name, event_type, message, status, src_ip=None, *, origin=None):
         event = {
             "record_id": uuid4().hex,
             "timestamp": datetime.now(UTC).isoformat(timespec="microseconds"),
@@ -137,6 +144,8 @@ class Journal:
         }
         if src_ip:
             event["src_ip"] = src_ip
+        if origin:
+            event["origin"] = origin
         db.execute("INSERT INTO events (event) VALUES (?)", (json.dumps(event),))
         return event
 
@@ -150,6 +159,32 @@ class Journal:
             event = self.record(db, name, event_type, message, status, src_ip)
             return status, {"state": state, "event": event}
 
+    def set_automatic_logs(self, name: str, value: str) -> dict[str, str]:
+        if name not in AUTOMATIC_DEVICES or value not in {"on", "off"}:
+            raise ValueError("Automatic logs are available for GoGrab and Coffee Station.")
+        with self.automatic_lock:
+            if value == "on":
+                self.automatic_logs.setdefault(name, monotonic())
+                return {"message": "Automatic simulator logs started."}
+            self.automatic_logs.pop(name, None)
+            return {"message": "Automatic simulator logs stopped."}
+
+    def emit_automatic_logs(self) -> None:
+        with self.automatic_lock:
+            now = monotonic()
+            due = [name for name, deadline in self.automatic_logs.items() if deadline <= now]
+            if not due:
+                return
+            with closing(self.connect()) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                for name in due:
+                    row = db.execute("SELECT state FROM devices WHERE name = ?", (name,)).fetchone()
+                    state = json.loads(row[0])
+                    event_type, message = random.choice(automatic_log_options(name, state))
+                    self.record(db, name, event_type, message, HTTPStatus.OK, origin="simulator_auto")
+            for name in due:
+                self.automatic_logs[name] = now + random.uniform(2, 5)
+
     def snapshot(self) -> dict:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN")
@@ -157,7 +192,12 @@ class Journal:
             logs = [json.loads(event) for (event,) in db.execute(
                 "SELECT event FROM events ORDER BY cursor DESC LIMIT 35"
             )]
-        return {"states": states, "logs": logs, "products": PRODUCTS, "device_ids": DEVICES}
+        with self.automatic_lock:
+            automatic_logs = {name: name in self.automatic_logs for name in AUTOMATIC_DEVICES}
+        return {
+            "states": states, "logs": logs, "products": PRODUCTS, "device_ids": DEVICES,
+            "automatic_logs": automatic_logs,
+        }
 
     def feed(self, stream: str, after: int) -> dict:
         start = after if stream == self.stream_id else 0
@@ -171,6 +211,21 @@ class Journal:
             "next_cursor": rows[-1][0] if rows else start,
             "events": [json.loads(event) for _, event in rows],
         }
+
+
+def automatic_log_options(name: str, state: dict) -> list[tuple[str, str]]:
+    options = [("heartbeat", "Device is online.")]
+    if name == "gograb":
+        options.extend([
+            ("inventory_checked", f"Inventory checked: {sum(state['stock'].values())} items in stock."),
+            ("payment_status_checked", f"Payment terminal online. Rs {state['credit']} credit available."),
+        ])
+    else:
+        options.extend([
+            ("supplies_checked", f"Supplies checked: {state['water']} ml water, {state['beans']} g beans."),
+            ("brewer_status_checked", f"Brewer online. Selected recipe: {state['recipe']}."),
+        ])
+    return options
 
 
 def make_handler(journal: Journal, token: str):
@@ -234,7 +289,10 @@ def make_handler(journal: Journal, token: str):
                     raise ValueError("Invalid action fields.")
                 if device not in DEVICES:
                     raise ValueError("Unknown device.")
-                status, result = journal.act(device, action, value, self.client_address[0])
+                if action == "automatic_logs":
+                    status, result = HTTPStatus.OK, journal.set_automatic_logs(device, value)
+                else:
+                    status, result = journal.act(device, action, value, self.client_address[0])
             except (TypeError, ValueError, TimeoutError) as error:
                 self.respond(HTTPStatus.BAD_REQUEST, {"error": str(error)})
                 return
@@ -248,18 +306,30 @@ def make_handler(journal: Journal, token: str):
     return Handler
 
 
+class DeviceServer(ThreadingHTTPServer):
+    def __init__(self, address: tuple[str, int], journal: Journal, token: str) -> None:
+        self.journal = journal
+        super().__init__(address, make_handler(journal, token))
+
+    def service_actions(self) -> None:
+        try:
+            self.journal.emit_automatic_logs()
+        except sqlite3.OperationalError as error:
+            logging.warning("Could not write an automatic simulator log: %s", error)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8766)
-    parser.add_argument("--db", type=Path, default=ASSETS / "../../data/raw/device-lab.sqlite3")
+    parser.add_argument("--db", type=Path, default=Path("device-journal.sqlite3"))
     args = parser.parse_args()
     token = os.environ.get("IOT_DEVICE_FEED_TOKEN", "")
     if len(token) < 16 or not token.isascii() or any(char.isspace() for char in token):
         parser.error("Set IOT_DEVICE_FEED_TOKEN to an ASCII token of at least 16 characters.")
     journal = Journal(args.db.resolve())
     try:
-        with ThreadingHTTPServer((args.host, args.port), make_handler(journal, token)) as server:
+        with DeviceServer((args.host, args.port), journal, token) as server:
             print(f"Devices and live journal: http://{args.host}:{server.server_port}/", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:

@@ -13,7 +13,7 @@ from .base import BaseConnector, ConnectorHealth
 
 DEVICE_LOG_SUFFIXES = {".jsonl", ".ndjson"}
 REQUIRED_FIELDS = ("timestamp", "device_id", "event_type")
-OPTIONAL_FIELDS = ("record_id", "src_ip", "message")
+OPTIONAL_FIELDS = ("record_id", "src_ip", "message", "origin")
 
 
 class DeviceLogConnector(BaseConnector):

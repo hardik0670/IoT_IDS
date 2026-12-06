@@ -261,12 +261,13 @@ export function EventsView({ events = [], source, onChangeSource, isLive = true,
                     <td className="font-mono text-tertiary">{time(ev.timestamp)}</td>
 
                     <td>
-                      <span className="font-mono text-secondary">{ev.device_id || 'unsw-device'}</span>
+                      <span className="font-mono text-secondary">{ev.device_id || 'Unknown device'}</span>
                     </td>
 
                     {ev.collection_mode === 'device_log' ? (
                       <td colSpan={8}>
                         <span className="service-tag font-mono">{ev.event_type}</span>
+                        {ev.origin === 'simulator_auto' && <span> · Automatic simulator log</span>}
                         {ev.message && <span> {ev.message}</span>}
                       </td>
                     ) : (

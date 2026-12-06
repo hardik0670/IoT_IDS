@@ -22,7 +22,6 @@ from .connectors import DEVICE_LOG_SUFFIXES
 from .device_feed import DeviceFeed
 from .pipeline import run_pipeline
 from .response import ALLOWED_ACTIONS, simulate_response
-from .sample_data import ensure_sample_dataset
 from .storage import Database
 
 settings = get_settings()
@@ -247,7 +246,9 @@ def events(
                protocol, service, event_type, packets, bytes_in, bytes_out,
                connection_state, source_name, collection_mode,
                CASE WHEN collection_mode = 'device_log'
-                    THEN json_extract_string(try_cast(raw_json AS JSON), '$.message') END AS message
+                    THEN json_extract_string(try_cast(raw_json AS JSON), '$.message') END AS message,
+               CASE WHEN collection_mode = 'device_log'
+                    THEN json_extract_string(try_cast(raw_json AS JSON), '$.origin') END AS origin
         FROM events {source_filter} ORDER BY timestamp DESC LIMIT ?
         """,
         [limit],
@@ -302,18 +303,6 @@ def botnet_detections(limit: int = Query(250, ge=1, le=2000)) -> list[dict[str, 
     return records(
         "SELECT * FROM botnet_detections ORDER BY detected_at DESC LIMIT ?", [limit]
     )
-
-
-@app.post("/api/demo")
-def build_demo() -> dict[str, Any]:
-    sample = ensure_sample_dataset(settings.sample_path)
-    return run_pipeline(settings, sample, retrain=True).to_dict()
-
-
-@app.post("/api/demo/vending")
-def load_vending_demo() -> dict[str, Any]:
-    sample = settings.project_root / "data" / "samples" / "virtual_vending_demo.jsonl"
-    return run_pipeline(settings, sample).to_dict()
 
 
 @app.post("/api/import")

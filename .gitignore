@@ -12,6 +12,7 @@ tmp/
 .streamlit/secrets.toml
 data/*.duckdb
 data/*.duckdb.wal
+device-journal.sqlite3
 data/raw/*
 data/processed/*
 models/*.joblib

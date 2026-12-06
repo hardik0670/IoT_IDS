@@ -2,7 +2,8 @@ import React from 'react'
 import { Database, Pause, Play, Search } from './Icons'
 
 const feedLabels = {
-  connecting: 'Connecting to device lab',
+  connecting: 'Connecting to device feed',
+  disabled: 'No live feed configured',
   connected: 'Device feed connected',
   disconnected: 'Device feed disconnected',
 }

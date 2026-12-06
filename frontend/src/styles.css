@@ -2054,12 +2054,6 @@ button.kpi-card:hover {
 }
 
 /* Ingest Options */
-.ingest-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 14px;
-}
-
 .ingest-option-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
@@ -2664,7 +2658,7 @@ button.kpi-card:hover {
   .drawer-scroll-body { padding: 12px; }
   .drawer-tab-bar { overflow-x: auto; }
   .drawer-tab-btn { white-space: nowrap; }
-  .action-buttons-grid, .ingest-grid, .taxonomy-chips-grid { grid-template-columns: minmax(0, 1fr); }
+  .action-buttons-grid, .taxonomy-chips-grid { grid-template-columns: minmax(0, 1fr); }
   .cmd-footer-hints { flex-wrap: wrap; }
   .modal-backdrop { padding: 10px; }
   .modal-title-wrap h3 { font-size: 14px; }

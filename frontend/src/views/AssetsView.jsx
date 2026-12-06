@@ -224,8 +224,8 @@ export function AssetsView({ assets = [], onPivotToIncidents }) {
                     </td>
 
                     <td>
-                      <div>{asset.site || 'Demo Lab'}</div>
-                      <div className="table-sub-text font-mono text-info">{asset.network_zone || 'IoT VLAN'}</div>
+                      <div>{asset.site || 'Unknown site'}</div>
+                      <div className="table-sub-text font-mono text-info">{asset.network_zone || 'Unknown zone'}</div>
                     </td>
 
                     <td>

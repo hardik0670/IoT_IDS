@@ -239,7 +239,7 @@ export function AlertsView({ alerts = [] }) {
                     </td>
 
                     <td>
-                      <span className="font-mono">{al.asset_name || 'unsw-device'}</span>
+                      <span className="font-mono">{al.asset_name || al.asset_id || 'Unknown asset'}</span>
                     </td>
 
                     <td>

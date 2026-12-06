@@ -17,36 +17,29 @@ The current version is a research and demonstration system. It does not modify f
 - Five-minute asset-centric incident correlation
 - Simulated, approval-gated response playbooks
 - Vite/React SOC dashboard with HMR, backed by a FastAPI JSON API
-- Deterministic vending-machine-centered sample traffic
 - Unit and end-to-end tests
 
-## Quick start on Windows
+## Quick start on Windows, Linux, and Kali
 
-From this folder:
+Install Python 3.11+ and Node.js 22.12+ with npm. From the project folder, run the dashboard with:
 
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\scripts\setup.ps1
-.\scripts\run_dashboard.ps1
+```text
+python run.py
 ```
 
-The setup script creates `.venv`, installs the backend and frontend dependencies, and initializes an empty database. Use **Build demo environment** in the dashboard only when you intentionally want sample telemetry.
+Use `python3` on Linux or Kali if `python` is unavailable. The first run installs dependencies and builds the frontend. Open `http://127.0.0.1:8000` and use **Import data** for captured network flows or device logs. Use `--port 8010` if port 8000 is busy.
 
-The developer server opens at `http://localhost:5173`. Vite hot-module replacement refreshes UI edits immediately, and the FastAPI process also reloads when Python source changes.
+To start the dashboard and virtual device console together, run:
 
-Manual equivalent (in two terminals):
-
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m iot_ai_ids.cli init
-.\.venv\Scripts\python.exe -m uvicorn iot_ai_ids.api:app --reload --port 8000
+```text
+python run.py lab
 ```
 
-```powershell
-npm.cmd --prefix frontend install
-npm.cmd --prefix frontend run dev:ui
-```
+Open the device console at `http://127.0.0.1:8766`. In **GoGrab** or **Coffee Station**, click **Start automatic logs**, then watch **Events → Device logs** in the dashboard. Lab mode uses its own database. Press Ctrl+C in the launcher terminal to stop both services.
+
+When moving to another computer, copy or clone the project source and let the launcher rebuild `.venv` and the frontend for that machine. Copy the trained artifacts in `models/` separately if you want the same network-flow and N-BaIoT classifiers. The virtual device lab uses the supplied rules and can run without these artifacts.
+
+For frontend or API development with hot reload, the existing `npm run dev` command in `frontend` remains available after setup. On Windows, `scripts/setup.ps1` also installs the development test tools.
 
 ## Command line
 
@@ -57,7 +50,7 @@ python -m iot_ai_ids.cli init
 # Generate deterministic sample data
 python -m iot_ai_ids.cli sample
 
-# Run the complete demo, including model training
+# Run the complete offline demo in output/lab/baseline-demo
 python -m iot_ai_ids.cli demo
 
 # Process another network CSV
@@ -73,25 +66,6 @@ python -m iot_ai_ids.cli reset
 ## Live Kali device lab
 
 Run **GoGrab**, **Coffee Station**, and **Smart Home Hub** on Kali while the Windows IDS collects and analyzes their device logs. The device app shows each action in its own journal. The IDS displays events and rule-based incidents as they arrive. See the [setup and demo guide](docs/live-device-lab.md).
-
-## Virtual vending-machine demo
-
-In the React dashboard, open **Import data** and select **Load vending-machine demo**. In **Events**, set **Source** to **Device logs** to see the four sample records. In **Incidents**, search for `virtual-vending-01` to find **Unauthorized configuration attempt**.
-
-To produce fresh logs, start the simulator from the project directory:
-
-```powershell
-.\.venv\Scripts\python.exe .\scripts\virtual_vending_machine.py
-```
-
-Open the catalogue at `http://127.0.0.1:8766/`. In a second PowerShell window, exercise the simulator's two access-control checks:
-
-```powershell
-curl.exe -i -X POST http://127.0.0.1:8766/config/prices
-curl.exe -i -X POST http://127.0.0.1:8766/purchase
-```
-
-The simulator returns HTTP 403 for the price change and HTTP 402 for the purchase. Import `data/raw/virtual-vending-01.jsonl` through **Import data** to see both denials in **Events**. The price-change denial creates the incident. You can also import the file with `python -m iot_ai_ids.cli run data/raw/virtual-vending-01.jsonl`.
 
 ## Offline attack lab and Kali testing
 
