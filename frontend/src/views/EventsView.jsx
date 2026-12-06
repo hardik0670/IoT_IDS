@@ -4,9 +4,7 @@ import {
   Search,
   Filter,
   X,
-  Play,
-  Pause,
-  RefreshCw,
+  Download,
   Copy,
   Check,
   Server,
@@ -16,12 +14,13 @@ import {
 import { Pagination } from '../components/Pagination'
 import { time, formatBytes, formatNumber } from '../utils/formatters'
 
-export function EventsView({ events = [], source, onChangeSource, isLive = true, onToggleLive, onRefresh }) {
+export function EventsView({ events = [], source, onChangeSource }) {
   const [search, setSearch] = useState('')
   const [protocolFilter, setProtocolFilter] = useState('all') // 'all', 'tcp', 'udp', 'icmp'
   const [connectionFilter, setConnectionFilter] = useState('all')
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(25)
+  const [exportFormat, setExportFormat] = useState('csv')
   const [copiedText, setCopiedText] = useState('')
 
   // Compute protocol counts
@@ -185,25 +184,21 @@ export function EventsView({ events = [], source, onChangeSource, isLive = true,
           </div>
         )}
 
-        {/* Live Stream Auto-Refresh Toggle */}
-        <div className="stream-control-group">
-          <button
-            type="button"
-            className={`btn-stream-toggle ${isLive ? 'is-live' : 'is-paused'}`}
-            onClick={onToggleLive}
+        <div className="filter-group">
+          <select
+            className="filter-select"
+            aria-label="Export format"
+            value={exportFormat}
+            onChange={(event) => setExportFormat(event.target.value)}
           >
-            {isLive ? <Pause size={12} /> : <Play size={12} />}
-            <span>{isLive ? 'Pause refresh' : 'Resume refresh'}</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-secondary btn-icon-only"
-            onClick={onRefresh}
-            title="Refresh events"
-          >
-            <RefreshCw size={13} />
-          </button>
+            <option value="csv">CSV</option>
+            <option value="tsv">TSV</option>
+            <option value="jsonl">JSON Lines</option>
+          </select>
+          <a className="btn btn-secondary" href={`/api/events/export?format=${exportFormat}`} download>
+            <Download size={14} aria-hidden="true" />
+            <span>Export all logs</span>
+          </a>
         </div>
 
         {hasActiveFilters && (
@@ -343,6 +338,7 @@ export function EventsView({ events = [], source, onChangeSource, isLive = true,
           pageSize={pageSize}
           onPageChange={setCurrentPage}
           onPageSizeChange={setPageSize}
+          pageSizeOptions={[25, 50, 100, 250, 500, 1000]}
         />
       </div>
     </div>

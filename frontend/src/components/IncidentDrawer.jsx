@@ -469,7 +469,11 @@ export function IncidentDrawer({ id, deviceFeed, onClose, onRefresh }) {
                         <Lock size={14} className="text-warning" />
                         <span>GoGrab product sales</span>
                       </div>
-                      <p className="workbench-hint">Two separate payment mismatches pause sales until you restore them.</p>
+                      <p className="workbench-hint">
+                        {deviceFeed?.automatic_product_pause
+                          ? 'Two separate payment mismatches pause sales until you restore them.'
+                          : 'Products have unlimited stock. Pause or restore sales here.'}
+                      </p>
                       {products.map((product) => {
                         const paused = deviceFeed?.product_controls?.[product]
                         const available = deviceFeed?.state === 'connected' && typeof paused === 'boolean'

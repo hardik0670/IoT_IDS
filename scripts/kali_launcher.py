@@ -1,11 +1,11 @@
-"""Export and start the one-click Kali presentation lab."""
+"""Export and start the Kali device console."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -13,7 +13,6 @@ import webbrowser
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
-DASHBOARD_PORT = 8015
 DEVICE_PORT = 8770
 SUPPORT_DIR = ".iot-ids-launcher"
 SHARED_FOLDER = "/media/sf_SharedToKali/MajorProject-DeviceLab"
@@ -21,29 +20,18 @@ SHARED_FOLDER = "/media/sf_SharedToKali/MajorProject-DeviceLab"
 
 def export_launcher(destination: Path) -> None:
     project = Path(__file__).resolve().parents[1]
-    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
-    if not npm:
-        raise RuntimeError("Node.js and npm are needed to build the launcher bundle.")
-    subprocess.run([npm, "--prefix", "frontend", "run", "build"], cwd=project, check=True)
-
     support = destination / SUPPORT_DIR
     support.mkdir(parents=True, exist_ok=True)
-    sources = [project / name for name in ("run.py", "pyproject.toml", "README.md")]
-    sources.extend((project / "src/iot_ai_ids").rglob("*.py"))
-    sources.extend((project / "rules").glob("*.yml"))
-    sources.extend(project / "scripts/device_lab" / name for name in (
-        "server.py", "index.html", "app.js", "style.css",
-    ))
-    sources.extend(path for path in (project / "frontend/dist").rglob("*") if path.is_file())
     with ZipFile(support / "lab.zip", "w", ZIP_DEFLATED) as bundle:
-        for path in sources:
+        for name in ("server.py", "index.html", "app.js", "style.css"):
+            path = project / "scripts/device_lab" / name
             bundle.write(path, path.relative_to(project))
     shutil.copyfile(__file__, support / "start.py")
-    (destination / "Open IoT IDS Lab.desktop").write_text(
+    (destination / "Open IoT Machines.desktop").write_text(
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=Open IoT IDS Lab\n"
-        "Comment=Start the IDS dashboard and GoGrab inside Kali\n"
+        "Name=Open IoT Machines\n"
+        "Comment=Start GoGrab, Coffee Station, and Smart Home Hub inside Kali\n"
         f'Exec=/usr/bin/python3 "{SHARED_FOLDER}/{SUPPORT_DIR}/start.py"\n'
         "Icon=network-workgroup\n"
         "Terminal=true\n",
@@ -57,12 +45,12 @@ def install_bundle(bundle: Path, install_dir: Path) -> None:
     installed = install_dir / ".bundle-sha256"
     if installed.is_file() and installed.read_text(encoding="ascii") == fingerprint:
         return
-    print("Installing the updated IoT IDS lab in your Kali home directory…", flush=True)
+    print("Updating the IoT device console in your Kali home directory…", flush=True)
     with ZipFile(bundle) as archive:
         for entry in archive.infolist():
             target = (install_dir / entry.filename).resolve()
             if not target.is_relative_to(install_dir):
-                raise ValueError("Unexpected path in the IoT IDS bundle.")
+                raise ValueError("Unexpected path in the device console bundle.")
         archive.extractall(install_dir)
     installed.write_text(fingerprint, encoding="ascii")
 
@@ -71,7 +59,7 @@ def launch_kali() -> int:
     import fcntl
 
     if sys.version_info < (3, 11):
-        raise RuntimeError("The IoT IDS lab requires Python 3.11 or newer.")
+        raise RuntimeError("The IoT device console requires Python 3.11 or newer.")
     data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     install_dir = (data_home / "iot-ids-presentation").resolve()
     install_dir.mkdir(parents=True, exist_ok=True)
@@ -79,19 +67,26 @@ def launch_kali() -> int:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            print("The IoT IDS lab is already starting or running.", flush=True)
-            webbrowser.open_new_tab(f"http://127.0.0.1:{DASHBOARD_PORT}/")
+            print("The IoT device console is already starting or running.", flush=True)
+            webbrowser.open_new_tab(f"http://127.0.0.1:{DEVICE_PORT}/")
             return 0
 
         install_bundle(Path(__file__).with_name("lab.zip"), install_dir)
-        if not (install_dir / ".venv/bin/python").is_file() and importlib.util.find_spec("ensurepip") is None:
-            print("Installing Kali's Python virtual environment support. Enter your Kali password if prompted.", flush=True)
-            subprocess.run(["sudo", "apt-get", "install", "-y", "python3-venv"], check=True)
-
-        return subprocess.run([
-            sys.executable, str(install_dir / "run.py"), "lab",
-            "--port", str(DASHBOARD_PORT), "--device-port", str(DEVICE_PORT), "--open-browser",
-        ], cwd=install_dir).returncode
+        journal = install_dir / "data/raw/device-simulation.sqlite3"
+        command = [
+            sys.executable, str(install_dir / "scripts/device_lab/server.py"),
+            "--db", str(journal), "--port", str(DEVICE_PORT), "--open-browser",
+        ]
+        environment = os.environ.copy()
+        share = Path(__file__).resolve().parent.parent
+        forward_address = share / ".iot-device-forward-address"
+        if forward_address.is_file():
+            address = forward_address.read_text(encoding="ascii").strip()
+            environment["IOT_DEVICE_FEED_TOKEN"] = (share / ".iot-device-feed-token").read_text(encoding="ascii").strip()
+            command.extend(["--feed-bind", address])
+        else:
+            environment["IOT_DEVICE_FEED_TOKEN"] = secrets.token_urlsafe(32)
+        return subprocess.run(command, cwd=install_dir, env=environment).returncode
 
 
 def main() -> int:
@@ -108,7 +103,7 @@ def main() -> int:
     except KeyboardInterrupt:
         return 0
     except (OSError, ValueError, RuntimeError, BadZipFile, subprocess.CalledProcessError) as error:
-        print(f"Could not start the IoT IDS lab: {error}", file=sys.stderr)
+        print(f"Could not start the IoT device console: {error}", file=sys.stderr)
         status = 1
     if status and sys.stdin.isatty():
         input("Press Enter to close this window.")

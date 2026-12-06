@@ -1,5 +1,5 @@
 import React from 'react'
-import { Database, Pause, Play, Search } from './Icons'
+import { Database, Search } from './Icons'
 
 const feedLabels = {
   connecting: 'Connecting to device feed',
@@ -8,7 +8,7 @@ const feedLabels = {
   disconnected: 'Device feed disconnected',
 }
 
-export function Header({ isLive, deviceFeed, onToggleLive, onOpenCommandPalette, onOpenIngestModal }) {
+export function Header({ deviceFeed, onOpenCommandPalette, onOpenIngestModal }) {
   return (
     <header className="soc-header">
       <div className="brand-title-wrap">
@@ -40,17 +40,6 @@ export function Header({ isLive, deviceFeed, onToggleLive, onOpenCommandPalette,
             {feedLabels[deviceFeed.state]}
           </span>
         )}
-        <button
-          type="button"
-          className={`live-status-pill ${isLive ? 'is-live' : 'is-paused'}`}
-          onClick={onToggleLive}
-          aria-label="Auto-refresh"
-          aria-pressed={isLive}
-          title={isLive ? 'Pause auto-refresh' : 'Resume auto-refresh'}
-        >
-          {isLive ? <Pause size={14} /> : <Play size={14} />}
-          <span>{isLive ? 'Auto-refresh on' : 'Auto-refresh paused'}</span>
-        </button>
         <button
           type="button"
           className="btn btn-primary header-import"

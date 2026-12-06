@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -170,7 +171,7 @@ def test_live_actions_stream_to_ids_and_resume_after_restart(tmp_path: Path) -> 
             assert status == 200
             assert purchase["event"]["event_type"] == "product_dispensed"
             assert act("gograb", "pay", normal["id"])[0] == 409
-            assert journal.snapshot()["states"]["gograb"]["stock"]["A2"] == 5
+            assert journal.snapshot()["checkout"]["available"] is True
             assert act("coffee", "brew")[0] == 200
             assert act("home", "light")[1]["state"]["light"] is True
             assert feed.collect().endswith(":8")
@@ -191,7 +192,7 @@ def test_live_actions_stream_to_ids_and_resume_after_restart(tmp_path: Path) -> 
             assert act("gograb", "pay", before_stage["id"])[0] == 409
             assert act("gograb", "pay", staged["id"])[1]["event"]["message"] == "Dispensed Water Bottle."
             assert journal.snapshot()["checkout"]["amount_inr"] == 20
-            assert journal.snapshot()["states"]["gograb"]["stock"]["A1"] == 5
+            assert journal.snapshot()["checkout"]["available"] is True
             assert act("coffee", "heater_override")[0] == 403
             assert act("home", "guest_unlock")[0] == 403
             with ThreadPoolExecutor(max_workers=5) as pool:
@@ -222,7 +223,7 @@ def test_live_actions_stream_to_ids_and_resume_after_restart(tmp_path: Path) -> 
             assert database.scalar("SELECT COUNT(*) FROM events") == 13
             reopened_journal = Journal(device_path)
             assert reopened_journal.stream_id == journal.stream_id
-            assert reopened_journal.snapshot()["states"]["gograb"]["stock"]["A2"] == 5
+            assert reopened_journal.snapshot()["states"]["gograb"]["dispensed"] == "Water Bottle"
             assert reopened_journal.snapshot()["states"]["home"]["locked"] is True
         finally:
             server.shutdown()
@@ -260,7 +261,7 @@ def test_product_containment_survives_restart_and_restore_resets_the_count(tmp_p
                 feed.change_product(incident, "Chocolate", "pause")
             assert feed.change_product(incident, "Water Bottle", "pause")["paused"] is True
             held = journal.snapshot()
-            assert held["states"]["gograb"]["stock"]["A1"] == 5
+            assert held["checkout"]["available"] is False
             assert journal.act("gograb", "pay", held["checkout"]["id"], "127.0.0.1")[0] == 409
             assert feed.change_product(incident, "Water Bottle", "restore")["paused"] is False
 
@@ -268,6 +269,11 @@ def test_product_containment_survives_restart_and_restore_resets_the_count(tmp_p
             feed.collect()
             assert feed.product_controls["Water Bottle"] is False
             mismatch()
+            assert feed.product_controls["Water Bottle"] is False
+
+            feed = DeviceFeed(settings, base, TOKEN, automatic_product_pause=True)
+            feed.collect()
+            feed.status["state"] = "connected"
             assert feed.product_controls["Water Bottle"] is True
             assert all(not paused for product, paused in feed.product_controls.items() if product != "Water Bottle")
             assert Journal(journal.path).snapshot()["checkout"]["available"] is False
@@ -275,12 +281,49 @@ def test_product_containment_survives_restart_and_restore_resets_the_count(tmp_p
             assert database.scalar("SELECT COUNT(*) FROM actions WHERE mode = 'enforced'") == 3
             assert database.scalar("SELECT COUNT(*) FROM actions WHERE actor = 'Automatic payment policy'") == 1
 
-            journal.restock_water()
-            assert journal.snapshot()["checkout"]["available"] is False
             assert feed.change_product(incident, "Water Bottle", "restore")["paused"] is False
             assert journal.snapshot()["checkout"]["available"] is True
             feed.collect()
             assert database.scalar("SELECT COUNT(*) FROM actions WHERE mode = 'enforced'") == 4
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_gograb_ignores_empty_legacy_inventory_and_allows_repeated_purchases(tmp_path: Path) -> None:
+    journal = Journal(tmp_path / "device.sqlite3")
+    with closing(journal.connect()) as database, database:
+        row = database.execute("SELECT state FROM devices WHERE name = 'gograb'").fetchone()
+        legacy = json.loads(row[0])
+        legacy["stock"] = dict.fromkeys(device_lab.PRODUCTS, 0)
+        database.execute("UPDATE devices SET state = ? WHERE name = 'gograb'", (json.dumps(legacy),))
+
+    assert journal.snapshot()["checkout"]["available"] is True
+    for slot in device_lab.PRODUCTS:
+        journal.act("gograb", "select", slot, "127.0.0.1")
+        for _ in range(7):
+            checkout = journal.snapshot()["checkout"]
+            assert checkout["available"] is True
+            assert journal.act("gograb", "pay", checkout["id"], "127.0.0.1")[0] == 200
+
+
+def test_forwarded_listener_only_serves_authenticated_feed_and_controls(tmp_path: Path) -> None:
+    journal = Journal(tmp_path / "devices.sqlite3")
+    with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(journal, TOKEN, feed_only=True)) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            credentials = {"Authorization": f"Bearer {TOKEN}"}
+            for path in ("/", "/api/state"):
+                with pytest.raises(HTTPError, match="404"):
+                    urlopen(Request(base + path, headers=credentials), timeout=3)
+            with pytest.raises(HTTPError, match="404"):
+                urlopen(Request(base + "/api/action", data=b"{}", headers=credentials), timeout=3)
+            with pytest.raises(HTTPError, match="401"):
+                urlopen(base + "/api/feed", timeout=3)
+            with urlopen(Request(base + "/api/feed", headers=credentials), timeout=3) as response:
+                assert len(json.load(response)["events"]) == 3
         finally:
             server.shutdown()
             thread.join()

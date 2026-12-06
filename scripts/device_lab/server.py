@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import ipaddress
 import json
 import logging
 import os
 import random
 import re
 import sqlite3
-from contextlib import closing
+import webbrowser
+from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -23,7 +25,6 @@ from uuid import uuid4
 ASSETS = Path(__file__).resolve().parent
 DEVICES = {"gograb": "gograb-01", "coffee": "coffee-station-01", "home": "smart-home-01"}
 WATER_SLOT = "A1"
-STOCK_CAPACITY = 6
 PRODUCTS = {
     WATER_SLOT: {"name": "Water Bottle", "price": 20},
     "A2": {"name": "Orange Soda", "price": 35},
@@ -53,7 +54,7 @@ def vending_checkout(state: dict) -> dict:
     return {
         "id": state.get("checkout_id", "initial"),
         "product": product["name"], "amount_inr": amount,
-        "available": state["stock"][slot] > 0 and slot not in state.get("sales_paused", []),
+        "available": slot not in state.get("sales_paused", []),
     }
 
 
@@ -115,8 +116,7 @@ class Journal:
             db.execute("INSERT OR IGNORE INTO metadata VALUES (1, ?)", (uuid4().hex,))
             self.stream_id = db.execute("SELECT stream_id FROM metadata WHERE id = 1").fetchone()[0]
             initial = {
-                "gograb": {"selected": WATER_SLOT, "stock": dict.fromkeys(PRODUCTS, STOCK_CAPACITY),
-                           "checkout_id": uuid4().hex, "dispensed": ""},
+                "gograb": {"selected": WATER_SLOT, "checkout_id": uuid4().hex, "dispensed": ""},
                 "coffee": {"recipe": "espresso", "water": 600, "beans": 90, "cup": ""},
                 "home": {"light": False, "temperature": 22, "locked": True},
             }
@@ -156,6 +156,7 @@ class Journal:
             state = json.loads(db.execute("SELECT state FROM devices WHERE name = ?", (name,)).fetchone()[0])
             if name == "gograb":
                 state.pop("credit", None)
+                state.pop("stock", None)
                 if action == "pay":
                     return self._pay(db, state, value, src_ip)
             status, event_type, message = ACTIONS[name](state, action, value)
@@ -176,7 +177,6 @@ class Journal:
         expected = PRODUCTS[slot]["price"]
         received = checkout["amount_inr"]
         origin = "simulator_scenario" if slot == WATER_SLOT and state.pop("zero_price_water", False) else None
-        state["stock"][slot] -= 1
         state.update(dispensed=product, checkout_id=uuid4().hex)
         db.execute("UPDATE devices SET state = ? WHERE name = 'gograb'", (json.dumps(state),))
         self.record(
@@ -198,8 +198,6 @@ class Journal:
             state = json.loads(db.execute("SELECT state FROM devices WHERE name = 'gograb'").fetchone()[0])
             if WATER_SLOT in state.get("sales_paused", []):
                 raise ValueError("Restore Water Bottle sales from the IDS before staging another checkout.")
-            if state["stock"][WATER_SLOT] <= 0:
-                raise ValueError("Water Bottle is out of stock. Use --restock-water to refill the lab slot.")
             state.update(zero_price_water=True, checkout_id=uuid4().hex)
             db.execute("UPDATE devices SET state = ? WHERE name = 'gograb'", (json.dumps(state),))
 
@@ -210,14 +208,6 @@ class Journal:
                 "Simulated backend configuration request was denied because it lacked operator authorization.",
                 HTTPStatus.FORBIDDEN, origin="simulator_scenario",
             )
-
-    def restock_water(self) -> None:
-        with closing(self.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            state = json.loads(db.execute("SELECT state FROM devices WHERE name = 'gograb'").fetchone()[0])
-            state["stock"][WATER_SLOT] = STOCK_CAPACITY
-            db.execute("UPDATE devices SET state = ? WHERE name = 'gograb'", (json.dumps(state),))
-            self.record(db, "gograb", "product_restocked", "Water Bottle stock refilled.", HTTPStatus.OK)
 
     def control_product(self, request: dict) -> dict:
         operation = request.get("operation")
@@ -308,6 +298,7 @@ class Journal:
         gograb = states["gograb"]
         checkout = vending_checkout(gograb)
         gograb.pop("credit", None)
+        gograb.pop("stock", None)
         gograb.pop("zero_price_water", None)
         gograb.pop("checkout_id", None)
         gograb.pop("sales_restore_offsets", None)
@@ -339,7 +330,7 @@ def automatic_log_options(name: str, state: dict) -> list[tuple[str, str]]:
     options = [("heartbeat", "Device is online.")]
     if name == "gograb":
         options.extend([
-            ("inventory_checked", f"Inventory checked: {sum(state['stock'].values())} items in stock."),
+            ("inventory_checked", f"Unlimited inventory. {len(state.get('sales_paused', []))} product sales holds."),
             ("payment_status_checked", "Payment terminal online."),
         ])
     else:
@@ -350,7 +341,7 @@ def automatic_log_options(name: str, state: dict) -> list[tuple[str, str]]:
     return options
 
 
-def make_handler(journal: Journal, token: str):
+def make_handler(journal: Journal, token: str, *, feed_only: bool = False):
     class Handler(BaseHTTPRequestHandler):
         def authorized(self) -> bool:
             provided = self.headers.get("Authorization", "")
@@ -373,6 +364,9 @@ def make_handler(journal: Journal, token: str):
 
         def do_GET(self):
             url = urlsplit(self.path)
+            if feed_only and url.path != "/api/feed":
+                self.respond(HTTPStatus.NOT_FOUND, {"error": "Unknown route."})
+                return
             if url.path in STATIC:
                 name, content_type = STATIC[url.path]
                 self.respond(HTTPStatus.OK, (ASSETS / name).read_bytes(), content_type)
@@ -396,7 +390,7 @@ def make_handler(journal: Journal, token: str):
 
         def do_POST(self):
             control = self.path == "/api/product-controls"
-            if not control and self.path != "/api/action":
+            if not control and (feed_only or self.path != "/api/action"):
                 self.respond(HTTPStatus.NOT_FOUND, {"error": "Unknown route."})
                 return
             if control and not self.authorized():
@@ -450,31 +444,67 @@ class DeviceServer(ThreadingHTTPServer):
             logging.warning("Could not write an automatic simulator log: %s", error)
 
 
+def private_device_address(value: str) -> str:
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Use an IPv4 address assigned to the private lab adapter.") from error
+    if not address.is_private or address.is_loopback or address.is_unspecified:
+        raise argparse.ArgumentTypeError("Use an IPv4 address assigned to the private lab adapter.")
+    return str(address)
+
+
+@contextmanager
+def serving(server: ThreadingHTTPServer):
+    thread = Thread(target=server.serve_forever, name="device-lab")
+    thread.start()
+    try:
+        yield
+    finally:
+        server.shutdown()
+        thread.join()
+
+
+@contextmanager
+def device_listeners(
+    host: str, port: int, journal: Journal, token: str, *, feed_bind: str | None = None,
+):
+    with ExitStack() as stack:
+        server = stack.enter_context(DeviceServer((host, port), journal, token))
+        if feed_bind:
+            try:
+                forwarded = stack.enter_context(ThreadingHTTPServer(
+                    (feed_bind, server.server_port), make_handler(journal, token, feed_only=True),
+                ))
+            except OSError as error:
+                print(f"Windows feed unavailable on {feed_bind}: {error}", flush=True)
+            else:
+                stack.enter_context(serving(forwarded))
+        yield server
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--db", type=Path, default=Path("device-journal.sqlite3"))
+    parser.add_argument("--feed-bind", type=private_device_address, help="Serve the authenticated feed on this private adapter")
+    parser.add_argument("--open-browser", action="store_true", help="Open the device console in the browser")
     commands = parser.add_mutually_exclusive_group()
     commands.add_argument(
         "--stage-zero-price-water", action="store_true",
         help="Stage one simulated GoGrab Water Bottle checkout at INR 0 in this journal",
     )
-    commands.add_argument("--restock-water", action="store_true", help="Refill the lab's Water Bottle slot")
     commands.add_argument(
         "--replay-configuration-denial", action="store_true",
         help="Record a simulated unauthorized GoGrab configuration request in the local journal",
     )
     args = parser.parse_args()
-    if args.stage_zero_price_water or args.restock_water or args.replay_configuration_denial:
+    if args.stage_zero_price_water or args.replay_configuration_denial:
         if not args.db.is_file():
             parser.error("Pass the existing journal used by the running console with --db.")
         try:
             journal = Journal(args.db.resolve())
-            if args.restock_water:
-                journal.restock_water()
-                print("Water Bottle stock refilled.")
-                return
             if args.replay_configuration_denial:
                 journal.replay_configuration_denial()
                 print("Simulated configuration denial recorded in the GoGrab journal.")
@@ -489,8 +519,11 @@ def main() -> None:
         parser.error("Set IOT_DEVICE_FEED_TOKEN to an ASCII token of at least 16 characters.")
     journal = Journal(args.db.resolve())
     try:
-        with DeviceServer((args.host, args.port), journal, token) as server:
-            print(f"Devices and live journal: http://{args.host}:{server.server_port}/", flush=True)
+        with device_listeners(args.host, args.port, journal, token, feed_bind=args.feed_bind) as server:
+            url = f"http://{args.host}:{server.server_port}/"
+            print(f"Devices and live journal: {url}", flush=True)
+            if args.open_browser:
+                webbrowser.open_new_tab(url)
             server.serve_forever()
     except KeyboardInterrupt:
         pass

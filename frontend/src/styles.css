@@ -231,34 +231,6 @@ a {
   white-space: nowrap;
 }
 
-/* Live Status Pill */
-.live-status-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-height: 36px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-default);
-  border-radius: 7px;
-  padding: 5px 10px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.live-status-pill.is-live {
-  border-color: var(--sev-healthy-border);
-  color: var(--sev-healthy);
-  background: var(--sev-healthy-bg);
-}
-
-.live-status-pill:hover {
-  border-color: currentColor;
-}
-
 /* ==========================================================================
    Sidebar Navigation
    ========================================================================== */
@@ -2082,6 +2054,23 @@ button.kpi-card:hover {
 }
 
 /* Ingest Options */
+.import-analysis, .import-findings {
+  display: grid;
+  gap: 10px;
+}
+
+.import-analysis { overflow-wrap: anywhere; }
+.import-findings { list-style: none; margin: 0; padding: 0; }
+.import-findings .ingest-option-card { gap: 6px; }
+.import-findings .btn { align-self: flex-start; }
+.import-summary { gap: 14px; }
+.import-summary-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.import-summary h4, .import-summary h5 { color: var(--text-primary); margin: 0; }
+.import-summary h5 { font-size: 13px; margin-bottom: 4px; }
+.import-summary p { white-space: pre-line; }
+.import-related > summary { cursor: pointer; font-weight: 600; padding-block: 5px; }
+.import-related .import-findings { margin-top: 8px; }
+
 .ingest-option-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
@@ -2528,30 +2517,6 @@ button.kpi-card:hover {
 .state-req { color: var(--accent-primary); }
 .state-rst { color: var(--sev-critical); }
 
-.btn-stream-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-default);
-  border-radius: 3px;
-  padding: 5px 9px;
-  font-size: 10px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.btn-stream-toggle.is-live {
-  border-color: var(--sev-healthy-border);
-  color: var(--sev-healthy);
-  background: var(--sev-healthy-bg);
-}
-
-.btn-stream-toggle.is-paused {
-  border-color: var(--border-default);
-  color: var(--text-tertiary);
-}
-
 /* ==========================================================================
    States (Empty, Loading, Error)
    ========================================================================== */
@@ -2665,8 +2630,8 @@ button.kpi-card:hover {
   .brand-product { font-size: 14px; }
   .header-center { flex: 0 0 auto; margin-left: auto; }
   .header-right { gap: 8px; margin-left: 0; }
-  .header-search-trigger, .header-import, .live-status-pill { width: 38px; min-height: 38px; justify-content: center; padding: 0; }
-  .brand-sub, .search-placeholder, .header-import span, .live-status-pill span { display: none; }
+  .header-search-trigger, .header-import { width: 38px; min-height: 38px; justify-content: center; padding: 0; }
+  .brand-sub, .search-placeholder, .header-import span { display: none; }
   .content-inner { padding: 20px 12px 32px; }
   .view-header { gap: 10px; margin-bottom: 16px; }
   .view-header-stats { flex-wrap: wrap; }

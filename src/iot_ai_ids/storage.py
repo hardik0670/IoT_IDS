@@ -384,6 +384,10 @@ class Database:
         )
 
     def clear_analytics(self, *, preserve_device_logs: bool = False) -> None:
+        if self._connection is None:
+            with self.transaction() as transaction:
+                transaction.clear_analytics(preserve_device_logs=preserve_device_logs)
+            return
         alert_filter = incident_filter = ""
         if preserve_device_logs:
             device_alerts = """
@@ -397,12 +401,10 @@ class Database:
                 )
             """
         with self._session() as connection:
-            connection.begin()
             connection.execute(f"DELETE FROM actions {incident_filter}")
             connection.execute(f"DELETE FROM incidents {incident_filter}")
             connection.execute(f"DELETE FROM incident_alerts {alert_filter}")
             connection.execute(f"DELETE FROM alerts {alert_filter}")
-            connection.commit()
 
     def clear_all(self) -> None:
         with self._session() as connection:
@@ -422,6 +424,14 @@ class Database:
     def query_df(self, query: str, params: Iterable[Any] | None = None) -> pd.DataFrame:
         with self._session() as connection:
             return connection.execute(query, list(params or [])).fetchdf()
+
+    def iter_records(self, query: str) -> Iterator[dict[str, Any]]:
+        with self._session() as connection:
+            cursor = connection.execute(query)
+            columns = [field[0] for field in cursor.description]
+            while batch := cursor.fetchmany(2000):
+                for row in batch:
+                    yield dict(zip(columns, row))
 
     def scalar(self, query: str, params: Iterable[Any] | None = None) -> Any:
         with self._session() as connection:

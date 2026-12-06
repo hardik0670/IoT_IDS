@@ -4,28 +4,31 @@ import asyncio
 import json
 import math
 import re
-from contextlib import asynccontextmanager, nullcontext
+import shutil
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any, Literal
 from urllib.error import HTTPError
-from uuid import uuid4
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from .config import get_settings
 from .connectors import DEVICE_LOG_SUFFIXES
 from .device_feed import DeviceFeed
+from .import_report import summarize_import
 from .mitigation import suggest_mitigation
-from .pipeline import run_pipeline
+from .pipeline import PipelineResult, run_pipeline
 from .product_control import PAYMENT_RULE_ID, PRODUCT_NAMES
-from .response import ALLOWED_ACTIONS, simulate_response
+from .response import ALLOWED_ACTIONS, recommend_response, simulate_response
 from .storage import Database
+from .telemetry_archive import export_telemetry, ingest_telemetry_archive, read_telemetry_archive
 
 settings = get_settings()
 settings.ensure_directories()
@@ -110,7 +113,10 @@ def health() -> dict[str, str]:
 def device_feed_status() -> dict[str, Any]:
     feed = app.state.device_feed
     if feed:
-        return {**feed.status, "product_controls": feed.product_controls}
+        return {
+            **feed.status, "product_controls": feed.product_controls,
+            "automatic_product_pause": feed.automatic_product_pause,
+        }
     detail = app.state.device_feed_error
     return {
         "state": "disconnected" if detail else "disabled",
@@ -285,6 +291,7 @@ def mitigation_suggestion(incident_id: str) -> dict[str, Any]:
     return suggest_mitigation(
         settings.project_root, incidents[0], evidence, products=product_details,
         can_pause_product=any(product.get("sales") == "enabled" for product in product_details.values()),
+        automatic_product_pause=bool(feed and feed.automatic_product_pause),
     )
 
 
@@ -318,7 +325,7 @@ def alerts(limit: int = Query(250, ge=1, le=2000)) -> list[dict[str, Any]]:
 
 @app.get("/api/events")
 def events(
-    limit: int = Query(300, ge=1, le=5000),
+    limit: int = Query(1000, ge=1, le=5000),
     source: Literal["all", "device_logs", "network_flows"] = "all",
 ) -> list[dict[str, Any]]:
     source_filter = {
@@ -335,9 +342,26 @@ def events(
                     THEN json_extract_string(try_cast(raw_json AS JSON), '$.message') END AS message,
                CASE WHEN collection_mode = 'device_log'
                     THEN json_extract_string(try_cast(raw_json AS JSON), '$.origin') END AS origin
-        FROM events {source_filter} ORDER BY timestamp DESC LIMIT ?
+        FROM events {source_filter} ORDER BY timestamp DESC, event_id DESC LIMIT ?
         """,
         [limit],
+    )
+
+
+@app.get("/api/events/export")
+def export_events(format: Literal["csv", "tsv", "jsonl"] = "csv") -> FileResponse:
+    with NamedTemporaryFile(suffix=f".{format}", delete=False) as handle:
+        path = Path(handle.name)
+    try:
+        export_telemetry(database, path, format)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    media_types = {"csv": "text/csv", "tsv": "text/tab-separated-values", "jsonl": "application/x-ndjson"}
+    filename = f"iot-ids-events-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.{format}"
+    return FileResponse(
+        path, filename=filename, media_type=media_types[format],
+        headers={"Cache-Control": "no-store"}, background=BackgroundTask(path.unlink, missing_ok=True),
     )
 
 
@@ -397,25 +421,77 @@ def botnet_detections(limit: int = Query(250, ge=1, le=2000)) -> list[dict[str, 
 
 
 @app.post("/api/import")
-async def import_events(
+def import_events(
     file: UploadFile, retrain: bool = False
 ) -> dict[str, Any]:
     suffix = Path(file.filename or "").suffix.lower()
-    is_device_log = suffix in DEVICE_LOG_SUFFIXES
-    if not is_device_log and suffix not in {".csv", ".tsv"}:
+    if suffix not in DEVICE_LOG_SUFFIXES | {".csv", ".tsv"}:
         raise HTTPException(status_code=400, detail="Upload a CSV, TSV, JSONL, or NDJSON file")
     safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(file.filename or "events.csv").name)
-    raw_dir = settings.project_root / "data" / "raw"
-    upload_dir = TemporaryDirectory(dir=raw_dir) if is_device_log else nullcontext(raw_dir)
     try:
-        with upload_dir as directory:
-            destination = Path(directory) / f"{uuid4().hex}_{safe_name}"
-            destination.write_bytes(await file.read())
-            return run_pipeline(
-                settings, destination, source_name=safe_name, retrain=retrain
-            ).to_dict()
+        with TemporaryDirectory() as directory:
+            destination = Path(directory) / f"upload{suffix}"
+            with destination.open("wb") as target:
+                shutil.copyfileobj(file.file, target)
+            archive = read_telemetry_archive(destination)
+            if archive is None:
+                results = [run_pipeline(
+                    settings, destination, source_name=safe_name, retrain=retrain, reset_analytics=False,
+                    capture_batch=True,
+                )]
+            else:
+                results = ingest_telemetry_archive(
+                    settings, destination, archive, source_name=safe_name, retrain=retrain,
+                )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Import failed: {exc}") from exc
+    return _import_analysis(safe_name, results)
+
+
+def _import_analysis(filename: str, results: list[PipelineResult]) -> dict[str, Any]:
+    incident_ids = list(dict.fromkeys(case for result in results for case in result.incident_ids))
+    related = records(
+        """
+        SELECT i.incident_id, i.title, i.severity, i.risk_score, strongest.explanation,
+               strongest.detector_name
+        FROM incidents i
+        LEFT JOIN LATERAL (
+            SELECT a.explanation, a.detector_name FROM alerts a JOIN incident_alerts ia USING (alert_id)
+            WHERE ia.incident_id = i.incident_id ORDER BY a.risk_score DESC, a.alert_id LIMIT 1
+        ) strongest ON TRUE
+        WHERE i.incident_id IN (SELECT unnest(?))
+        ORDER BY i.risk_score DESC, i.updated_at DESC LIMIT 5
+        """,
+        [incident_ids],
+    ) if incident_ids else []
+    for incident in related:
+        incident["suggestion"] = (
+            "Compare the recorded payment with the catalog price and review the product’s sales state."
+            if incident["detector_name"] == "Vending payment mismatch"
+            else recommend_response(incident["risk_score"]).reason
+        )
+    total_alerts = sum(result.batch_alerts if result.batch_alerts is not None else result.total_alerts for result in results)
+    model_alerts = sum(result.model_alerts for result in results)
+    summary = summarize_import(
+        settings.project_root, database,
+        [event for result in results for event in result.batch_event_ids],
+        [alert for result in results for alert in result.batch_alert_ids],
+        len(incident_ids),
+    )
+    return {
+        "source_path": filename,
+        "raw_events": sum(result.raw_events for result in results),
+        "normalized_events": sum(result.normalized_events for result in results),
+        "rule_alerts": total_alerts - model_alerts,
+        "model_alerts": model_alerts,
+        "total_alerts": total_alerts,
+        "incidents": len(incident_ids),
+        "assets": results[-1].assets,
+        "model_trained": any(result.model_trained for result in results),
+        "elapsed_seconds": round(sum(result.elapsed_seconds for result in results), 3),
+        "related_incidents": related,
+        "summary": summary,
+    }
 
 
 # A production build can be served by the same process. During development Vite owns the UI.

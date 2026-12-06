@@ -10,7 +10,7 @@ from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from dotenv import dotenv_values
 
@@ -39,7 +39,8 @@ INSTRUCTIONS = (
     "the catalog amount and the amount recorded at checkout in INR. Staged simulator payments "
     "do not move real money. A payment log alone does not establish dispensing or who caused a mismatch. "
     "The only live response in this project is pausing or restoring an affected GoGrab product. "
-    "Two separate payment mismatches since the last restore trigger a pause on a connected machine. "
+    "GoGrab has unlimited inventory. Sales pause when an analyst acts, or after two separate "
+    "payment mismatches since the last restore on a connected device if automatic_product_pause is true. "
     "Workspace mismatch counts are historical. The six general response actions are simulations. "
     "Use the supplied findings and current control state. A denied control is an attempt, not a "
     "successful change. Avoid hypothetical exploits, hardware faults, gateways, and claims of actions "
@@ -55,16 +56,12 @@ INSTRUCTIONS = (
 def suggest_mitigation(
     project_root: Path, incident: dict[str, Any], alerts: list[dict[str, Any]],
     *, can_pause_product: bool = False, products: dict[str, dict] | None = None,
+    automatic_product_pause: bool = False,
 ) -> dict[str, Any]:
-    settings = dotenv_values(project_root / ".env", interpolate=False, encoding="utf-8-sig")
-    key = (os.environ.get("GEMINI_API_KEY") or settings.get("GEMINI_API_KEY") or "").strip()
     risk_score = float(incident.get("risk_score") or 0)
     context, event_ids = _evidence(incident, alerts, risk_score, products or {})
     context["can_pause_product"] = can_pause_product
-    if not key:
-        return _fallback(context, "Add an AI API key in Major/.env to enable AI suggestions.")
-    if not key.isascii() or not key.isprintable() or any(char.isspace() for char in key):
-        return _fallback(context, "Check the AI API key in Major/.env.")
+    context["automatic_product_pause"] = automatic_product_pause
     if not event_ids:
         return _fallback(context, "This incident has no linked findings to analyze.")
 
@@ -72,27 +69,46 @@ def suggest_mitigation(
     if not can_pause_product and _payment_finding(context):
         actions = {"INVESTIGATE_DEVICE"}
     body = _request_body(context, actions)
-    # Prompt or schema changes should refresh suggestions even when the incident is unchanged.
-    fingerprint = sha256(body + b"\n" + json.dumps(event_ids, sort_keys=True).encode()).hexdigest()
+    result = generate_gemini_report(
+        project_root, body,
+        validate=lambda result, model: _validate_result(result, context, model, actions),
+        fallback=lambda detail: _fallback(context, detail),
+        cache_scope=json.dumps(event_ids, sort_keys=True).encode(),
+    )
+    return {**result, "verification": _payment_verification(context)}
+
+
+def generate_gemini_report(
+    project_root: Path, body: bytes, *, validate: Callable[[dict, str], dict],
+    fallback: Callable[[str], dict], cache_scope: bytes = b"",
+) -> dict[str, Any]:
+    settings = dotenv_values(project_root / ".env", interpolate=False, encoding="utf-8-sig")
+    key = (os.environ.get("GEMINI_API_KEY") or settings.get("GEMINI_API_KEY") or "").strip()
+    if not key:
+        return fallback("Add an AI API key in Major/.env to enable AI reports.")
+    if not key.isascii() or not key.isprintable() or any(char.isspace() for char in key):
+        return fallback("Check the AI API key in Major/.env.")
+
+    fingerprint = sha256(body + b"\n" + cache_scope).hexdigest()
     try:
         tracker = QuotaTracker(project_root / "data/raw/gemini-usage.sqlite3")
         cached, lease = tracker.claim(fingerprint)
         if cached is not None:
-            return {**cached, "cached": True, "verification": _payment_verification(context)}
+            return {**cached, "cached": True}
         if lease is None:
-            return _fallback(context, "This incident analysis is already being generated.")
+            return fallback("This AI report is already being generated.")
         result = None
         try:
-            result = _route(tracker, key, body, context, actions)
+            result = _route(tracker, key, body, validate, fallback)
             return result
         finally:
             ttl = CACHE_SECONDS if result and result["source"] == "gemini" else FALLBACK_CACHE_SECONDS
             tracker.finish(fingerprint, lease, result, ttl=ttl)
     except (OSError, sqlite3.Error):
-        return _fallback(context, "The local AI usage tracker is unavailable.")
+        return fallback("The local AI usage tracker is unavailable.")
 
 
-def _route(tracker, key, body, context, actions):
+def _route(tracker, key, body, validate, fallback):
     detail = "The app's AI budget is in use or the models are cooling down."
     # The UTF-8 size plus overhead conservatively estimates tokens for these short JSON requests.
     input_tokens = len(body) + 256
@@ -101,7 +117,7 @@ def _route(tracker, key, body, context, actions):
         if model is None:
             break
         try:
-            return _validate_result(_request(key, model, body), context, model, actions)
+            return validate(_request(key, model, body), model)
         except GeminiError as error:
             detail = str(error)
             if error.cooldown is None:
@@ -114,9 +130,9 @@ def _route(tracker, key, body, context, actions):
             detail = "The IDS could not reach the AI service."
             break
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-            detail = "The AI service returned an invalid suggestion."
+            detail = "The AI service returned an invalid report."
             break
-    return _fallback(context, detail)
+    return fallback(detail)
 
 
 def _validate_result(result, context, model, actions):
@@ -201,13 +217,17 @@ def _request_body(context: dict, actions: set[str]) -> bytes:
         },
         "required": ["action", "explanation", "briefing"],
     }
+    return gemini_request_body(INSTRUCTIONS, context, schema)
+
+
+def gemini_request_body(instructions: str, context: dict, schema: dict, *, output_tokens: int = 512) -> bytes:
     body = {
-        "systemInstruction": {"parts": [{"text": INSTRUCTIONS}]},
+        "systemInstruction": {"parts": [{"text": instructions}]},
         "contents": [{"parts": [{"text": json.dumps(context)}]}],
         "generationConfig": {
             "responseMimeType": "application/json",
             "responseJsonSchema": schema,
-            "maxOutputTokens": 512,
+            "maxOutputTokens": output_tokens,
         },
     }
     return json.dumps(body).encode()

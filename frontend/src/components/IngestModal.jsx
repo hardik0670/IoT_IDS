@@ -1,13 +1,14 @@
 import React, { useState } from 'react'
 import { Upload, X, CheckCircle2, AlertTriangle, Database, FileText } from './Icons'
 
-export function IngestModal({ isOpen, onClose, onRefreshData }) {
+export function IngestModal({ isOpen, onClose, onRefreshData, onOpenIncident }) {
   const [busy, setBusy] = useState(false)
-  const [successMsg, setSuccessMsg] = useState('')
+  const [importResult, setImportResult] = useState(null)
   const [errorMsg, setErrorMsg] = useState('')
   const [retrain, setRetrain] = useState(false)
   const [selectedFile, setSelectedFile] = useState(null)
   const isDeviceLog = /\.(jsonl|ndjson)$/i.test(selectedFile?.name || '')
+  const summary = importResult?.summary
 
   if (!isOpen) return null
 
@@ -16,7 +17,7 @@ export function IngestModal({ isOpen, onClose, onRefreshData }) {
     if (!selectedFile) return
     setBusy(true)
     setErrorMsg('')
-    setSuccessMsg('')
+    setImportResult(null)
 
     const formData = new FormData()
     formData.append('file', selectedFile)
@@ -28,9 +29,7 @@ export function IngestModal({ isOpen, onClose, onRefreshData }) {
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || 'File import failed')
-      setSuccessMsg(
-        `Imported "${selectedFile.name}". ${data.normalized_events} events, ${data.total_alerts} alerts, and ${data.incidents} incidents.`
-      )
+      setImportResult({ ...data, filename: selectedFile.name })
       setSelectedFile(null)
       await onRefreshData?.()
     } catch (err) {
@@ -64,21 +63,57 @@ export function IngestModal({ isOpen, onClose, onRefreshData }) {
             </div>
           )}
 
-          {successMsg && (
-            <div className="alert-box alert-box-success">
-              <CheckCircle2 size={16} />
-              <span>{successMsg}</span>
+          {busy && <p role="status" className="ingest-desc">Analyzing events and preparing the batch summary…</p>}
+
+          {importResult && (
+            <div className="import-analysis">
+              <div className="alert-box alert-box-success" role="status">
+                <CheckCircle2 size={16} />
+                <div>
+                  <strong>Import analysis</strong>
+                  <p>{importResult.filename} · {importResult.normalized_events.toLocaleString()} events analyzed · {importResult.total_alerts} alerts{summary && ` across ${summary.events_with_alerts} events`} · {importResult.incidents} related incidents</p>
+                </div>
+              </div>
+              {summary && (
+                <section className="ingest-option-card import-summary" aria-labelledby="batch-summary-title">
+                  <div className="import-summary-heading">
+                    <h4 id="batch-summary-title">{summary.source === 'gemini' ? 'Gemini batch summary' : 'Local batch summary'}</h4>
+                    {summary.source === 'gemini' && summary.cached && <span className="soc-badge soc-badge-neutral">Cached</span>}
+                  </div>
+                  {summary.detail && <p className="ingest-desc">{summary.detail}</p>}
+                  <div><h5>Activity overview</h5><p>{summary.overview}</p></div>
+                  <div><h5>Security findings</h5><p>{summary.findings}</p></div>
+                  <div><h5>Recommended next steps</h5><p>{summary.next_steps}</p></div>
+                </section>
+              )}
+              {importResult.related_incidents.length ? (
+                <details className="import-related">
+                  <summary>Review related incidents ({importResult.incidents})</summary>
+                  <ul className="import-findings">
+                    {importResult.related_incidents.map((incident) => (
+                      <li key={incident.incident_id} className="ingest-option-card">
+                        <strong>{incident.title} · {incident.severity}</strong>
+                        <p>{incident.explanation}</p>
+                        <p>{incident.suggestion}</p>
+                        <button type="button" className="btn btn-secondary" onClick={() => onOpenIncident(incident.incident_id)}>
+                          Open incident for AI briefing
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : importResult.total_alerts === 0 && <p>No alerts matched the imported records. Review the telemetry in Events.</p>}
             </div>
           )}
 
-          <p>Network-flow imports replace network alerts and incidents. Retraining replaces the saved flow model.</p>
           <div className="ingest-option-card">
             <div className="ingest-option-header">
               <Upload size={16} className="text-info" />
               <h4>Upload a telemetry file</h4>
             </div>
             <p className="ingest-desc">
-              Import CSV or TSV network flows or JSON Lines device logs.
+              Import a dashboard export, CSV or TSV network flows, or JSON Lines device logs.
+              Gemini receives a summary of activity and findings for the batch report.
             </p>
 
             <form onSubmit={handleFileUpload} className="upload-form">
@@ -104,7 +139,7 @@ export function IngestModal({ isOpen, onClose, onRefreshData }) {
                   onChange={(e) => setRetrain(e.target.checked)}
                   disabled={busy || isDeviceLog}
                 />
-                <span>Retrain models on imported flows</span>
+                <span>Replace the flow model by retraining on labeled CSV or TSV flows</span>
               </label>
 
               <button
@@ -112,7 +147,7 @@ export function IngestModal({ isOpen, onClose, onRefreshData }) {
                 className="btn btn-primary w-full"
                 disabled={busy || !selectedFile}
               >
-                {busy ? 'Importing…' : 'Import file'}
+                {busy ? 'Analyzing…' : 'Import file'}
               </button>
             </form>
           </div>

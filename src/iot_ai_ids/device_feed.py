@@ -26,7 +26,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 class DeviceFeed:
     def __init__(
-        self, settings: Settings, base_url: str, token: str, *, source_name: str = "Kali device lab"
+        self, settings: Settings, base_url: str, token: str, *, source_name: str = "Kali device lab",
+        automatic_product_pause: bool = False,
     ) -> None:
         url = urlsplit(base_url)
         if (
@@ -41,6 +42,7 @@ class DeviceFeed:
         self.endpoint = self.base_url + "/api/feed"
         self.token = token
         self.source_name = source_name
+        self.automatic_product_pause = automatic_product_pause
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
         self.product_controls: dict[str, bool] = {}
         self._reconcile_products = True
@@ -57,6 +59,7 @@ class DeviceFeed:
         return cls(
             settings, url, os.environ.get("IOT_DEVICE_FEED_TOKEN", ""),
             source_name=os.environ.get("IOT_DEVICE_FEED_SOURCE") or "Kali device lab",
+            automatic_product_pause=os.environ.get("IOT_IDS_AUTO_PAUSE", "") == "1",
         )
 
     def collect(self) -> str:
@@ -141,7 +144,7 @@ class DeviceFeed:
         # Commit the offset after the IDS transaction. Replays use stable record IDs.
         if stream_id != stream or next_cursor != cursor:
             self.database.save_device_feed_offset(self.endpoint, stream_id, next_cursor)
-        if self.product_controls and self._reconcile_products:
+        if self.automatic_product_pause and self.product_controls and self._reconcile_products:
             for product, evidence in payment_evidence(self.database, self.source_name).items():
                 if self.product_controls.get(product) is False and len(evidence) == 2:
                     self._send_product_control(product, "automatic_pause", evidence)

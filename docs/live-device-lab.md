@@ -6,7 +6,11 @@ The simulator records device actions in SQLite, and the IDS collects new journal
 
 From the project folder, run `python run.py lab` on Windows or `python3 run.py lab` on Linux or Kali. The launcher builds the dashboard on first use and sets up the local feed automatically. Open the dashboard at `http://127.0.0.1:8000` and the device console at `http://127.0.0.1:8766`. Use `--port` or `--device-port` to change those ports.
 
-For the VirtualBox shared folder, double-click **Open IoT IDS Lab** in `MajorProject-DeviceLab`. It includes a prebuilt dashboard and keeps its database in the Kali home directory. The first launch installs Python dependencies and opens the IDS and GoGrab in the browser when ready. Keep the launcher terminal open while using the lab. To regenerate the shortcut and its hidden bundle on the host after a code change, run `python scripts/kali_launcher.py --export tmp/kali-launcher` from the project folder.
+## Start the machines from the shared folder
+
+In Kali, double-click **Open IoT Machines** in `MajorProject-DeviceLab`. It starts GoGrab, Coffee Station, and Smart Home Hub and opens the device console at `http://127.0.0.1:8770`. The console uses the existing Kali journal and only needs Python 3.11+. Keep the launcher terminal open. Open the IDS dashboard on Windows at `http://127.0.0.1:8013`. The VirtualBox bridge forwards the authenticated feed and product controls to the Windows dashboard.
+
+To regenerate the shortcut and device files on the host after a code change, run `python scripts/kali_launcher.py --export tmp/kali-launcher` from the project folder.
 
 ## Run the devices on Kali and the dashboard on another computer
 
@@ -52,11 +56,13 @@ For GoGrab, select Water Bottle and show the regular **Pay ₹20** button first.
 python3 server.py --db "$HOME/device-journal.sqlite3" --stage-zero-price-water
 ```
 
+For **Open IoT Machines**, use the installed `scripts/device_lab/server.py` in `${XDG_DATA_HOME:-$HOME/.local/share}/iot-ids-presentation` and pass that folder's `data/raw/device-simulation.sqlite3` as the journal.
+
 The button updates to **Pay ₹0**. Click it and show Water Bottle in the pickup tray. The console records the simulated payment and dispense in its journal. In the IDS, open **Alerts** and show **Vending payment mismatch** with expected ₹20 and received ₹0, then open the correlated incident.
 
-Under **Investigation & Response → GoGrab product sales**, you can pause sales after the first mismatch. To demonstrate automatic containment, leave sales enabled and repeat the scenario. After two distinct mismatched payments for Water Bottle, GoGrab shows **Out of stock** and refuses checkout even with stock in the slot. Other products are available. **Restore sales** re-enables that product and starts a fresh count. **Response log** records each applied pause and restore as `enforced`.
+GoGrab has unlimited inventory for all four products. Under **Investigation & Response → GoGrab product sales**, click **Pause sales** to make only the affected product show **Out of stock**. **Restore sales** immediately re-enables it. **Response log** records applied actions as `enforced`.
 
-If Water Bottle is physically out of stock in the simulator, run `python3 server.py --db "$HOME/device-journal.sqlite3" --restock-water` in Kali. This refills inventory while keeping any sales pause in place. For a local `run.py lab` session, use `scripts/device_lab/server.py` and `--db data/raw/device-simulation.sqlite3` from the project root.
+To demonstrate automatic containment, set `IOT_IDS_AUTO_PAUSE=1` in the IDS process environment before starting the dashboard. Two distinct mismatches on the same product then pause it automatically. **Restore sales** starts a fresh count. For a local `run.py lab` session, use `scripts/device_lab/server.py` and `--db data/raw/device-simulation.sqlite3` from the project root.
 
 On Coffee Station and Smart Home Hub, try one normal action and one restricted action. Both appear in the device journal and the IDS Events view. The restricted actions produce denial alerts.
 

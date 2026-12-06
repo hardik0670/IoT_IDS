@@ -226,7 +226,7 @@ def _extract_timestamps(frame: pd.DataFrame, names: dict[str, str]) -> pd.Series
         unit = "ms" if numeric.dropna().median() > 10_000_000_000 else "s"
         parsed = pd.to_datetime(numeric, unit=unit, errors="coerce", utc=True)
     else:
-        parsed = pd.to_datetime(raw_time, errors="coerce", utc=True)
+        parsed = pd.to_datetime(raw_time, format="mixed", errors="coerce", utc=True)
     fallback = pd.Timestamp(utc_now(), tz="UTC")
     parsed = parsed.fillna(fallback)
     return parsed.dt.tz_convert(None)

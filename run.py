@@ -119,17 +119,22 @@ def run_dashboard(
 
 
 def main() -> int:
+    if sys.version_info < (3, 11):
+        raise SystemExit("Python 3.11 or newer is required.")
+    from scripts.device_lab.server import Journal, device_listeners, private_device_address, serving
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", choices=("dashboard", "lab"), default="dashboard")
     parser.add_argument("--port", type=port_number, default=8000, help="Dashboard port")
     parser.add_argument("--device-port", type=port_number, default=8766, help="Local device console port")
     parser.add_argument("--device-url", type=device_url, help="Use a device console on a separate lab machine")
+    parser.add_argument("--device-feed-bind", type=private_device_address, help="Also serve the authenticated device feed on this private adapter")
     parser.add_argument("--open-browser", action="store_true", help="Open the dashboard and device console once ready")
     args = parser.parse_args()
-    if sys.version_info < (3, 11):
-        parser.error("Python 3.11 or newer is required.")
     if args.mode != "lab" and args.device_url:
         parser.error("Use lab mode with --device-url.")
+    if args.device_feed_bind and (args.mode != "lab" or args.device_url):
+        parser.error("Use --device-feed-bind with a local device lab.")
     if args.mode == "lab" and not args.device_url and args.port == args.device_port:
         parser.error("Choose different ports for the dashboard and the device console.")
 
@@ -150,22 +155,16 @@ def main() -> int:
         if args.mode == "dashboard" or args.device_url:
             return run_dashboard(python, args.port, environment, open_browser=args.open_browser)
 
-        from scripts.device_lab.server import DeviceServer, Journal
-
         journal = Journal(ROOT / "data/raw/device-simulation.sqlite3")
-        token = secrets.token_urlsafe(32)
-        with DeviceServer((LOCAL_HOST, args.device_port), journal, token) as server:
+        token = environment.get("IOT_DEVICE_FEED_TOKEN", "") if args.device_feed_bind else secrets.token_urlsafe(32)
+        if len(token) < 16 or not token.isascii() or any(char.isspace() for char in token):
+            parser.error("Set IOT_DEVICE_FEED_TOKEN to an ASCII token of at least 16 characters.")
+        with device_listeners(LOCAL_HOST, args.device_port, journal, token, feed_bind=args.device_feed_bind) as server, serving(server):
             url = f"http://{LOCAL_HOST}:{server.server_port}"
             environment["IOT_DEVICE_FEED_URL"] = url
             environment["IOT_DEVICE_FEED_TOKEN"] = token
             print(f"Virtual device console: {url}/", flush=True)
-            thread = Thread(target=server.serve_forever, name="device-lab")
-            thread.start()
-            try:
-                return run_dashboard(python, args.port, environment, open_browser=args.open_browser)
-            finally:
-                server.shutdown()
-                thread.join()
+            return run_dashboard(python, args.port, environment, open_browser=args.open_browser)
     except KeyboardInterrupt:
         return 0
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:

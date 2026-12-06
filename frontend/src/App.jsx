@@ -40,7 +40,6 @@ export default function App() {
 
   const requestId = useRef(0)
   const activePage = useRef(null)
-  const [isLive, setIsLive] = useState(true)
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false)
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false)
   const [isIngestModalOpen, setIsIngestModalOpen] = useState(false)
@@ -90,14 +89,13 @@ export default function App() {
     }
   }, [page, loadActivePageData])
 
-  // Periodic polling when in LIVE mode
+  // Periodic polling also refreshes workspaces without a device feed.
   useEffect(() => {
-    if (!isLive) return
     const interval = setInterval(() => {
       loadActivePageData({ background: true })
     }, 15000)
     return () => clearInterval(interval)
-  }, [isLive, loadActivePageData])
+  }, [loadActivePageData])
 
   useEffect(() => {
     let done = false
@@ -111,6 +109,7 @@ export default function App() {
           setDeviceFeed((previous) => (
             previous.state === status.state && previous.revision === status.revision
               && previous.detail === status.detail
+              && previous.automatic_product_pause === status.automatic_product_pause
               && JSON.stringify(previous.product_controls) === JSON.stringify(status.product_controls)
               ? previous : status
           ))
@@ -133,10 +132,10 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!isLive || !deviceFeed.revision || deviceFeed.revision === displayedFeedRevision.current) return
+    if (!deviceFeed.revision || deviceFeed.revision === displayedFeedRevision.current) return
     displayedFeedRevision.current = deviceFeed.revision
     loadActivePageData({ background: true })
-  }, [deviceFeed.revision, isLive, loadActivePageData])
+  }, [deviceFeed.revision, loadActivePageData])
 
   // Global Keyboard Shortcuts (Ctrl+K, Esc)
   useEffect(() => {
@@ -211,9 +210,6 @@ export default function App() {
             events={Array.isArray(data) ? data : []}
             source={eventSource}
             onChangeSource={setEventSource}
-            isLive={isLive}
-            onToggleLive={() => setIsLive(!isLive)}
-            onRefresh={loadActivePageData}
           />
         )
       case 'assets':
@@ -254,9 +250,7 @@ export default function App() {
     <div className={`soc-app-root ${isSidebarCollapsed ? 'sidebar-is-collapsed' : ''}`}>
       {/* Top Header */}
       <Header
-        isLive={isLive}
         deviceFeed={deviceFeed}
-        onToggleLive={() => setIsLive(!isLive)}
         onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
         onOpenIngestModal={() => setIsIngestModalOpen(true)}
       />
@@ -306,6 +300,10 @@ export default function App() {
         isOpen={isIngestModalOpen}
         onClose={() => setIsIngestModalOpen(false)}
         onRefreshData={loadActivePageData}
+        onOpenIncident={(id) => {
+          setIsIngestModalOpen(false)
+          setSelectedIncident(id)
+        }}
       />
     </div>
   )
