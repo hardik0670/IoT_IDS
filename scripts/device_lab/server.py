@@ -203,6 +203,14 @@ class Journal:
             state.update(zero_price_water=True, checkout_id=uuid4().hex)
             db.execute("UPDATE devices SET state = ? WHERE name = 'gograb'", (json.dumps(state),))
 
+    def replay_configuration_denial(self) -> None:
+        with closing(self.connect()) as db, db:
+            self.record(
+                db, "gograb", "configuration_change_denied",
+                "Simulated backend configuration request was denied because it lacked operator authorization.",
+                HTTPStatus.FORBIDDEN, origin="simulator_scenario",
+            )
+
     def restock_water(self) -> None:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -453,8 +461,12 @@ def main() -> None:
         help="Stage one simulated GoGrab Water Bottle checkout at INR 0 in this journal",
     )
     commands.add_argument("--restock-water", action="store_true", help="Refill the lab's Water Bottle slot")
+    commands.add_argument(
+        "--replay-configuration-denial", action="store_true",
+        help="Record a simulated unauthorized GoGrab configuration request in the local journal",
+    )
     args = parser.parse_args()
-    if args.stage_zero_price_water or args.restock_water:
+    if args.stage_zero_price_water or args.restock_water or args.replay_configuration_denial:
         if not args.db.is_file():
             parser.error("Pass the existing journal used by the running console with --db.")
         try:
@@ -462,6 +474,10 @@ def main() -> None:
             if args.restock_water:
                 journal.restock_water()
                 print("Water Bottle stock refilled.")
+                return
+            if args.replay_configuration_denial:
+                journal.replay_configuration_denial()
+                print("Simulated configuration denial recorded in the GoGrab journal.")
                 return
             journal.stage_zero_price_water()
         except (OSError, ValueError, sqlite3.OperationalError) as error:

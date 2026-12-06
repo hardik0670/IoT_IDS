@@ -34,6 +34,12 @@ In **GoGrab** or **Coffee Station**, click **Start automatic logs**. Each enable
 
 ## Demonstration sequence
 
+To demonstrate **Unauthorized configuration attempt**, use the local replay command in a Kali terminal. It writes a labeled denial to the same journal the device server reads.
+
+```bash
+python3 server.py --db device-journal.sqlite3 --replay-configuration-denial
+```
+
 | Device | Normal interaction | Restricted control | IDS result |
 | --- | --- | --- | --- |
 | GoGrab | Select Water Bottle and click **Pay ₹20** to dispense it. | Stage one ₹0 checkout in a Kali terminal, then click **Pay ₹0**. | **Vending payment mismatch** |

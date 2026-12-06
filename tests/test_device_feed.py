@@ -23,6 +23,56 @@ RULES = PROJECT / "rules/device_log_rules.yml"
 TOKEN = "test-device-feed-token"
 
 
+def test_gograb_configuration_replay_is_local_and_alerted(tmp_path: Path) -> None:
+    journal = Journal(tmp_path / "devices.sqlite3")
+    settings = Settings(project_root=tmp_path / "ids", device_rules_path=RULES)
+    database = Database(settings.database_path)
+    database.initialize()
+    before = journal.snapshot()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(journal, TOKEN)) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            with urlopen(base, timeout=3) as response:
+                assert b'data-action="change_price"' not in response.read()
+            request = Request(
+                f"{base}/api/action",
+                data=b'{"device":"gograb","action":"change_price"}',
+                headers={"Content-Type": "application/json"},
+            )
+            with pytest.raises(HTTPError, match="400") as denied:
+                urlopen(request, timeout=3)
+            with denied.value as response:
+                assert json.load(response)["error"] == "Unknown GoGrab control"
+            assert journal.snapshot()["logs"] == before["logs"]
+            assert journal.snapshot()["states"] == before["states"]
+            assert journal.snapshot()["checkout"] == before["checkout"]
+
+            subprocess.run(
+                [sys.executable, str(PROJECT / "scripts/device_lab/server.py"),
+                 "--db", str(journal.path), "--replay-configuration-denial"],
+                check=True,
+            )
+            after = journal.snapshot()
+            assert after["states"] == before["states"]
+            assert after["checkout"] == before["checkout"]
+            event = after["logs"][0]
+            assert event["device_id"] == "gograb-01"
+            assert event["event_type"] == "configuration_change_denied"
+            assert event["origin"] == "simulator_scenario"
+
+            DeviceFeed(settings, base, TOKEN).collect()
+            incidents = database.query_df("SELECT title, severity FROM incidents")
+            assert list(incidents.itertuples(index=False, name=None)) == [
+                ("Unauthorized configuration attempt on gograb-01", "high"),
+            ]
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def test_automatic_logs_repeat_until_stopped_and_keep_simulator_origin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
